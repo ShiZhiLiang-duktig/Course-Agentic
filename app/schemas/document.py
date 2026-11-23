@@ -1,0 +1,36 @@
+"""课程与上传文档数据模型。"""
+
+from datetime import datetime
+
+from pydantic import BaseModel
+
+
+class CourseCreate(BaseModel):
+    """创建课程时的请求数据。"""
+    name: str
+
+
+class CourseOut(BaseModel):
+    """课程接口返回的公开字段。"""
+    id: int
+    name: str
+    owner_id: int
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class DocumentOut(BaseModel):
+    """前端轮询和资料面板使用的公开文档状态。"""
+    id: int
+    course_id: int
+    filename: str
+    file_type: str
+    size: int
+    status: str
+    retry_count: int
+    chunk_count: int
+    error_msg: str | None = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}

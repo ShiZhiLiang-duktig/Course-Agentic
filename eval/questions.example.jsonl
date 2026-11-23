@@ -1,0 +1,2 @@
+{"question": "这门课第三章主要讲什么？", "course_id": 1, "expected_document_ids": [1]}
+{"question": "实验环境怎么配置？", "course_id": 1, "expected_document_ids": [1]}

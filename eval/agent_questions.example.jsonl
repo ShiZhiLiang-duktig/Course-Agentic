@@ -1,0 +1,2 @@
+{"question":"这门课有哪些课程资料？","course_id":1,"expected_document_ids":[]}
+{"question":"课程中介绍了哪些核心概念？","course_id":1,"expected_document_ids":[1]}

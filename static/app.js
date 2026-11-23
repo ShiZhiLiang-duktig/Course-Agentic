@@ -1,0 +1,912 @@
+// 课程学习智能体前端。
+// 这里只保存界面和当前会话状态，业务事实仍由服务端维护。
+// 最重要的逻辑是提问发送函数，负责接收并解析服务端事件流。
+
+const state = {
+  token: sessionStorage.getItem("yzh_token") || "",
+  user: readStoredUser(),
+  courses: [],
+  currentCourseId: null,
+  sessionId: null,
+  documents: [],
+  selectedFile: null,
+  pollingTimer: null,
+  busy: false,
+  streamController: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+/** 恢复当前标签页中保存的用户信息。 */
+function readStoredUser() {
+  try {
+    return JSON.parse(sessionStorage.getItem("yzh_user") || "null");
+  } catch {
+    return null;
+  }
+}
+
+/** 在创建或替换页面内容后重新渲染图标。 */
+function refreshIcons() {
+  if (window.lucide) {
+    window.lucide.createIcons();
+  }
+}
+
+/** 将不可信文本转义后插入页面模板。 */
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+/** 构建请求头，并在已登录时附加访问令牌。 */
+function authHeaders(extra = {}) {
+  // 访问令牌保存在标签页会话存储中，所有接口请求统一附加。
+  const headers = { ...extra };
+  if (state.token) {
+    headers.Authorization = `Bearer ${state.token}`;
+  }
+  return headers;
+}
+
+/** 携带认证信息调用接口，并处理登录失效。 */
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: authHeaders(options.headers || {}),
+  });
+  if (response.status === 401) {
+    logout(false);
+  }
+  return response;
+}
+
+/** 将接口响应转换为便于界面展示的错误对象。 */
+async function responseError(response, fallback) {
+  // 将常见接口状态码转换为用户可读提示。
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401) return new Error("登录已失效，请重新登录");
+  if (response.status === 403) return new Error("当前账号没有执行此操作的权限");
+  if (response.status === 404) return new Error("请求的内容不存在");
+  if (response.status >= 500) return new Error("服务暂时不可用，请稍后重试");
+  return new Error(typeof data.detail === "string" ? data.detail : fallback);
+}
+
+/** 在页面角落显示临时通知。 */
+function showToast(message, type = "info") {
+  const toast = document.createElement("div");
+  toast.className = `toast ${type === "error" ? "error" : ""}`;
+  toast.innerHTML = `<i data-lucide="${type === "error" ? "circle-alert" : "circle-check"}"></i><span>${escapeHtml(message)}</span>`;
+  $("toastRegion").appendChild(toast);
+  refreshIcons();
+  window.setTimeout(() => toast.remove(), 3600);
+}
+
+/** 将后端角色代码转换为中文显示名称。 */
+function roleLabel(role) {
+  if (role === "TEACHER") return "教师";
+  if (role === "ADMIN") return "管理员";
+  return "学生";
+}
+
+/** 判断当前账号是否具有课程资源管理权限。 */
+function isTeacher() {
+  return state.user && (state.user.role === "TEACHER" || state.user.role === "ADMIN");
+}
+
+/** 返回可读课程名称，并兼容历史数据编码。 */
+function courseLabel(name) {
+  const known = {
+    "绀轰緥璇剧▼": "示例课程",
+  };
+  return known[name] || name || "未命名课程";
+}
+
+/** 返回当前选中的课程对象。 */
+function currentCourse() {
+  return state.courses.find((course) => Number(course.id) === Number(state.currentCourseId));
+}
+
+/** 将字节数转换为简洁的显示文本。 */
+function formatBytes(bytes) {
+  const value = Number(bytes || 0);
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** 将接口时间格式化为资料面板使用的简短日期。 */
+function formatDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" }).format(date);
+}
+
+/** 将后端文档状态映射为中文标签和样式类。 */
+function statusInfo(status) {
+  const map = {
+    SUCCESS: { label: "已索引", className: "status-success" },
+    PENDING: { label: "排队中", className: "status-pending" },
+    PROCESSING: { label: "索引中", className: "status-pending" },
+    FAILED: { label: "失败", className: "status-failed" },
+  };
+  return map[status] || { label: status || "未知", className: "status-pending" };
+}
+
+/** 展示已登录工作区，并按角色显示操作控件。 */
+function setLoggedInView() {
+  // 学生账号隐藏上传、重建索引和删除等管理操作。
+  $("authView").classList.add("hidden");
+  $("appView").classList.remove("hidden");
+  $("userName").textContent = state.user?.username || "访客";
+  $("userRole").textContent = roleLabel(state.user?.role);
+  $("profileAvatar").textContent = (state.user?.username || "U").slice(0, 1).toUpperCase();
+  document.querySelectorAll(".teacher-only").forEach((element) => {
+    element.classList.toggle("hidden", !isTeacher());
+  });
+}
+
+/** 隐藏工作区并返回登录页面。 */
+function setLoggedOutView() {
+  $("appView").classList.add("hidden");
+  $("authView").classList.remove("hidden");
+  document.body.classList.remove("sidebar-open", "context-open");
+  $("loginStatus").textContent = "";
+  $("password").type = "password";
+  refreshIcons();
+}
+
+/** 保存访问令牌和用户信息，维持当前标签页登录状态。 */
+function saveSession() {
+  sessionStorage.setItem("yzh_token", state.token);
+  sessionStorage.setItem("yzh_user", JSON.stringify(state.user));
+}
+
+/** 中止活动流、清理本地状态并返回登录页面。 */
+function logout(showMessage = true) {
+  state.streamController?.abort();
+  state.token = "";
+  state.user = null;
+  state.courses = [];
+  state.currentCourseId = null;
+  state.sessionId = null;
+  state.documents = [];
+  clearTimeout(state.pollingTimer);
+  sessionStorage.removeItem("yzh_token");
+  sessionStorage.removeItem("yzh_user");
+  document.title = "砚知 · 课程知识工作台";
+  setLoggedOutView();
+  if (showMessage) showToast("已退出当前账号");
+}
+
+/** 提交账号密码，保存访问令牌并加载工作区。 */
+async function login(event) {
+  event.preventDefault();
+  const username = $("username").value.trim();
+  const password = $("password").value;
+  if (!username || !password) return;
+
+  const button = $("loginBtn");
+  const label = button.querySelector("span");
+  button.disabled = true;
+  button.classList.add("is-loading");
+  label.textContent = "正在验证";
+  $("loginStatus").textContent = "";
+
+  try {
+    const response = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    if (!response.ok) {
+      if (response.status === 401) throw new Error("账号或密码错误");
+      throw await responseError(response, "登录失败，请稍后重试");
+    }
+    const data = await response.json();
+    state.token = data.access_token;
+    state.user = data.user;
+    saveSession();
+    setLoggedInView();
+    await loadCourses();
+  } catch (error) {
+    $("loginStatus").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.classList.remove("is-loading");
+    label.textContent = "登录工作台";
+  }
+}
+
+/** 获取可见课程，并选择指定或第一门课程。 */
+async function loadCourses(preferredCourseId = null) {
+  try {
+    const response = await api("/api/courses");
+    if (!response.ok) throw await responseError(response, "课程加载失败");
+    state.courses = await response.json();
+    state.currentCourseId =
+      preferredCourseId ||
+      (currentCourse()?.id ?? state.courses[0]?.id ?? null);
+    renderCourses();
+    await selectCourse(state.currentCourseId, false);
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+/** 渲染课程导航列表。 */
+function renderCourses() {
+  const list = $("courseList");
+  list.innerHTML = "";
+  if (!state.courses.length) {
+    const empty = document.createElement("div");
+    empty.className = "sidebar-note";
+    empty.innerHTML = "<i data-lucide=\"book-dashed\"></i><div><strong>暂无课程</strong><span>创建课程后开始导入资料</span></div>";
+    list.appendChild(empty);
+    refreshIcons();
+    return;
+  }
+
+  state.courses.forEach((course) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `course-item ${Number(course.id) === Number(state.currentCourseId) ? "active" : ""}`;
+    button.dataset.courseId = course.id;
+    button.innerHTML = `
+      <span class="course-item-icon"><i data-lucide="book-open"></i></span>
+      <span class="course-item-copy">
+        <span class="course-item-name">${escapeHtml(courseLabel(course.name))}</span>
+        <span class="course-item-meta">课程 #${escapeHtml(course.id)}</span>
+      </span>
+    `;
+    list.appendChild(button);
+  });
+  refreshIcons();
+}
+
+/** 选择课程，重置问答范围并刷新资料。 */
+async function selectCourse(courseId, closeSidebar = true) {
+  // 切换课程会开始新的问答范围，并刷新对应资料。
+  if (courseId === null || courseId === undefined) {
+    state.currentCourseId = null;
+    state.documents = [];
+    $("currentCourseName").textContent = "选择一门课程";
+    $("breadcrumbCourse").textContent = "未选择";
+    renderDocuments();
+    return;
+  }
+
+  const course = state.courses.find((item) => Number(item.id) === Number(courseId));
+  if (!course) return;
+
+  state.currentCourseId = Number(course.id);
+  state.sessionId = null;
+  resetConversation();
+  renderCourses();
+  $("currentCourseName").textContent = courseLabel(course.name);
+  $("breadcrumbCourse").textContent = courseLabel(course.name);
+  document.title = `${courseLabel(course.name)} · 砚知`;
+  if (closeSidebar) document.body.classList.remove("sidebar-open");
+  await loadDocuments();
+}
+
+/** 停止等待中的文档状态轮询。 */
+function clearDocumentPolling() {
+  clearTimeout(state.pollingTimer);
+  state.pollingTimer = null;
+}
+
+/** 加载文档，并在存在未完成索引时继续轮询。 */
+async function loadDocuments() {
+  // 存在待处理或处理中的文档时继续轮询，以便界面同步后台进度。
+  if (!state.currentCourseId) return;
+  clearDocumentPolling();
+  const requestedCourseId = state.currentCourseId;
+  $("docListStatus").textContent = "同步中";
+
+  try {
+    const response = await api(`/api/courses/${requestedCourseId}/documents`);
+    if (!response.ok) throw await responseError(response, "资料加载失败");
+    const documents = await response.json();
+    if (Number(requestedCourseId) !== Number(state.currentCourseId)) return;
+    state.documents = documents;
+    renderDocuments();
+
+    if (documents.some((doc) => ["PENDING", "PROCESSING"].includes(doc.status))) {
+      state.pollingTimer = window.setTimeout(loadDocuments, 3000);
+    }
+  } catch (error) {
+    $("docListStatus").textContent = "";
+    showToast(error.message, "error");
+  }
+}
+
+/** 渲染文档卡片、数量统计和教师操作。 */
+function renderDocuments() {
+  // 文档卡片展示状态、片段数量，并按角色显示操作。
+  const list = $("docList");
+  list.innerHTML = "";
+  const documents = state.documents || [];
+  $("docCount").textContent = String(documents.length);
+  $("chunkCount").textContent = String(
+    documents.reduce((total, doc) => total + Number(doc.chunk_count || 0), 0),
+  );
+  $("emptyDocuments").classList.toggle("hidden", documents.length > 0);
+  $("docListStatus").textContent = documents.length ? `${documents.length} 项` : "";
+  updateIndexStatus(documents);
+
+  documents.forEach((doc) => {
+    const status = statusInfo(doc.status);
+    const item = document.createElement("article");
+    item.className = "document-item";
+    item.dataset.documentId = doc.id;
+    const actions = isTeacher()
+      ? `<div class="document-actions">
+          <button class="icon-button" type="button" data-doc-action="reindex" title="重新索引" aria-label="重新索引">
+            <i data-lucide="refresh-cw"></i>
+          </button>
+          <button class="icon-button" type="button" data-doc-action="delete" title="删除资料" aria-label="删除资料">
+            <i data-lucide="trash-2"></i>
+          </button>
+        </div>`
+      : "";
+
+    item.innerHTML = `
+      <span class="document-icon"><i data-lucide="${doc.file_type === "pdf" ? "file-type-2" : "file-text"}"></i></span>
+      <div class="document-copy">
+        <span class="document-name" title="${escapeHtml(doc.filename)}">${escapeHtml(doc.filename)}</span>
+        <span class="document-meta">
+          <span>${escapeHtml(formatBytes(doc.size))}</span>
+          <span>${escapeHtml(formatDate(doc.created_at))}</span>
+          <span>${Number(doc.chunk_count || 0)} 片段</span>
+        </span>
+      </div>
+      <div class="document-side">
+        <span class="status-badge ${status.className}" title="${escapeHtml(doc.error_msg || "")}">${escapeHtml(status.label)}</span>
+        ${actions}
+      </div>
+    `;
+    list.appendChild(item);
+  });
+  refreshIcons();
+}
+
+/** 更新知识库整体索引状态提示。 */
+function updateIndexStatus(documents) {
+  const status = $("indexStatus");
+  const text = $("indexStatusText");
+  status.classList.remove("ready", "processing");
+
+  if (!documents.length) {
+    text.textContent = "等待资料";
+    return;
+  }
+  const processing = documents.filter((doc) => ["PENDING", "PROCESSING"].includes(doc.status)).length;
+  const failed = documents.filter((doc) => doc.status === "FAILED").length;
+  const ready = documents.filter((doc) => doc.status === "SUCCESS").length;
+
+  if (processing) {
+    status.classList.add("processing");
+    text.textContent = `正在索引 ${processing} 份`;
+  } else if (failed) {
+    status.classList.add("processing");
+    text.textContent = `${failed} 份资料异常`;
+  } else {
+    status.classList.add("ready");
+    text.textContent = `${ready} 份资料可用`;
+  }
+}
+
+/** 对资料面板中的文档执行重新索引或删除。 */
+async function changeDocument(documentId, action) {
+  if (!isTeacher()) return;
+  if (action === "delete") {
+    const confirmed = window.confirm("确定删除这份资料及其索引吗？此操作无法撤销。");
+    if (!confirmed) return;
+  }
+
+  try {
+    const response = await api(`/api/documents/${documentId}${action === "reindex" ? "/reindex" : ""}`, {
+      method: action === "delete" ? "DELETE" : "POST",
+    });
+    if (!response.ok) throw await responseError(response, "操作失败");
+    showToast(action === "delete" ? "资料已删除" : "已重新提交索引");
+    await loadDocuments();
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+/** 校验并记录通过选择框或拖拽得到的文件。 */
+function chooseFile(file) {
+  if (!file) return;
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  if (!["pdf", "md", "markdown"].includes(extension)) {
+    showToast("仅支持 PDF 和 Markdown 文件", "error");
+    return;
+  }
+  state.selectedFile = file;
+  $("selectedFileName").textContent = file.name;
+  $("selectedFileSize").textContent = formatBytes(file.size);
+  $("selectedFile").classList.remove("hidden");
+  $("uploadBtn").classList.remove("hidden");
+}
+
+/** 清空文件选择界面和浏览器输入框。 */
+function clearSelectedFile() {
+  state.selectedFile = null;
+  $("fileInput").value = "";
+  $("selectedFile").classList.add("hidden");
+  $("uploadBtn").classList.add("hidden");
+}
+
+/** 上传所选资料文件并启动后台入库任务。 */
+async function uploadDocument() {
+  // 接口会快速返回，文档在后台任务消费消息前保持待处理状态。
+  if (!state.selectedFile || !state.currentCourseId) return;
+  const button = $("uploadBtn");
+  const label = button.querySelector("span");
+  button.disabled = true;
+  label.textContent = "正在提交索引";
+
+  const form = new FormData();
+  form.append("file", state.selectedFile);
+
+  try {
+    const response = await api(`/api/courses/${state.currentCourseId}/documents`, {
+      method: "POST",
+      body: form,
+    });
+    if (!response.ok) throw await responseError(response, "上传失败，请稍后重试");
+    const document = await response.json();
+    clearSelectedFile();
+    showToast(`《${document.filename}》已进入索引队列`);
+    await loadDocuments();
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    label.textContent = "上传并建立索引";
+  }
+}
+
+/** 清空当前会话并中止活动回答流。 */
+function resetConversation() {
+  state.streamController?.abort();
+  state.streamController = null;
+  state.sessionId = null;
+  state.busy = false;
+  $("messageList").innerHTML = "";
+  $("emptyState").classList.remove("hidden");
+  $("chatStatus").textContent = "";
+  $("question").value = "";
+  resizeQuestionInput();
+  $("sendBtn").disabled = false;
+}
+
+/** 创建一条用户或助手消息，并返回对应页面元素。 */
+function addMessage(role, text = "") {
+  // 助手消息在正文上方展示智能体过程轨迹。
+  $("emptyState").classList.add("hidden");
+  const wrapper = document.createElement("article");
+  wrapper.className = `message ${role}${role === "assistant" && !text ? " streaming" : ""}`;
+  wrapper.innerHTML = `
+    <span class="message-avatar">${role === "assistant" ? "知" : escapeHtml((state.user?.username || "我").slice(0, 1).toUpperCase())}</span>
+    <div class="message-content">
+      <span class="message-label">${role === "assistant" ? "砚知" : "你"}</span>
+      ${role === "assistant" ? '<div class="agent-timeline hidden" aria-live="polite"></div>' : ""}
+      <div class="message-bubble"></div>
+    </div>
+  `;
+  const bubble = wrapper.querySelector(".message-bubble");
+  bubble.textContent = text;
+  $("messageList").appendChild(wrapper);
+  scrollConversation();
+  return {
+    wrapper,
+    bubble,
+    content: wrapper.querySelector(".message-content"),
+    timeline: wrapper.querySelector(".agent-timeline"),
+  };
+}
+
+/** 保持会话滚动到最新内容。 */
+function scrollConversation() {
+  const conversation = $("conversation");
+  window.requestAnimationFrame(() => {
+    conversation.scrollTop = conversation.scrollHeight;
+  });
+}
+
+/** 在助手回答下方展示去重后的引用来源。 */
+function renderSources(message, sources) {
+  // 后端已经完成引用去重，这里只负责渲染。
+  if (!Array.isArray(sources) || !sources.length) return;
+  message.content.querySelector(".source-list")?.remove();
+  const list = document.createElement("div");
+  list.className = "source-list";
+  sources.forEach((source) => {
+    const score = Math.max(0, Math.min(100, Math.round(Number(source.score || 0) * 100)));
+    const label = source.filename || "课程资料";
+    const page = source.page ? ` · 第 ${source.page} 页` : "";
+    const chip = document.createElement("span");
+    chip.className = "source-chip";
+    chip.title = `${label}${page} · 相似度 ${score}%`;
+    chip.innerHTML = `
+      <i data-lucide="file-text"></i>
+      <span>${escapeHtml(label)}${escapeHtml(page)}</span>
+      <span class="source-score">${score}%</span>
+    `;
+    list.appendChild(chip);
+  });
+  message.content.appendChild(list);
+  refreshIcons();
+}
+
+/** 渲染有用性评价控件，并为对应问答提交反馈。 */
+function renderFeedback(message, qaId) {
+  if (!qaId) return;
+  const tools = document.createElement("div");
+  tools.className = "message-tools";
+  tools.innerHTML = `
+    <button type="button" data-rating="1"><i data-lucide="thumbs-up"></i><span>有帮助</span></button>
+    <button type="button" data-rating="-1"><i data-lucide="thumbs-down"></i><span>需改进</span></button>
+  `;
+  tools.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-rating]");
+    if (!button) return;
+    const rating = Number(button.dataset.rating);
+    try {
+      const response = await api("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ qa_id: qaId, rating }),
+      });
+      if (!response.ok) throw await responseError(response, "反馈提交失败");
+      tools.querySelectorAll("button").forEach((item) => {
+        item.disabled = true;
+        item.classList.toggle("selected", item === button);
+      });
+      showToast("感谢你的反馈");
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  });
+  message.content.appendChild(tools);
+  refreshIcons();
+}
+
+/** 将一条完整事件流块解析为事件名和结构化数据。 */
+function parseSseBlock(block) {
+  // 事件块由事件名和数据行组成，以空行结束。
+  let event = "message";
+  const dataLines = [];
+  block.split(/\r?\n/).forEach((line) => {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+  });
+  if (!dataLines.length) return null;
+  try {
+    return { event, data: JSON.parse(dataLines.join("\n")) };
+  } catch {
+    return null;
+  }
+}
+
+/** 在回答中追加一条规划、工具或反思状态。 */
+function addAgentStep(message, text, tone = "") {
+  // 在当前回答内部渲染一行过程状态。
+  if (!message.timeline || !text) return;
+  message.timeline.classList.remove("hidden");
+  const step = document.createElement("div");
+  step.className = `agent-step ${tone}`;
+  const label = document.createElement("span");
+  label.textContent = text;
+  step.appendChild(label);
+  message.timeline.appendChild(step);
+  scrollConversation();
+}
+
+/** 将内部工具名转换为用户可读名称。 */
+function toolLabel(name) {
+  const labels = {
+    search_course_materials: "检索课程资料",
+    list_course_documents: "查询资料元数据",
+    get_session_memory: "读取会话记忆",
+  };
+  return labels[name] || name || "课程工具";
+}
+
+/** 提交问题、消费事件流并展示智能体过程。 */
+async function sendQuestion(questionOverride = null) {
+  // 每次请求使用独立中止控制器，切换会话时终止旧流，避免内容串入。
+  const question = String(questionOverride ?? $("question").value).trim();
+  if (!question || !state.currentCourseId || state.busy) return;
+
+  state.busy = true;
+  const controller = new AbortController();
+  state.streamController = controller;
+  $("sendBtn").disabled = true;
+  $("question").value = "";
+  resizeQuestionInput();
+  $("chatStatus").textContent = "Agent 正在理解问题";
+  addMessage("user", question);
+  const assistantMessage = addMessage("assistant", "");
+  let answer = "";
+  let streamBuffer = "";
+
+  try {
+    const response = await api("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        course_id: state.currentCourseId,
+        question,
+        session_id: state.sessionId,
+      }),
+    });
+    if (!response.ok) throw await responseError(response, "回答生成失败，请稍后重试");
+    if (!response.body) throw new Error("浏览器未收到流式响应");
+
+    // 网络分块可能包含半个事件块或多个完整事件块，因此需要增量解码。
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      streamBuffer += decoder.decode(value, { stream: true });
+      let boundary = streamBuffer.indexOf("\n\n");
+      while (boundary >= 0) {
+        const block = streamBuffer.slice(0, boundary);
+        streamBuffer = streamBuffer.slice(boundary + 2);
+        if (block.trim()) {
+          const payload = parseSseBlock(block);
+          if (payload) handleStreamEvent(payload, assistantMessage, question);
+        }
+        boundary = streamBuffer.indexOf("\n\n");
+      }
+    }
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (!answer) assistantMessage.bubble.textContent = "暂时无法生成回答，请稍后重试。";
+    $("chatStatus").textContent = error.message;
+    showToast(error.message, "error");
+  } finally {
+    if (state.streamController !== controller) return;
+    state.streamController = null;
+    assistantMessage.wrapper.classList.remove("streaming");
+    if (!assistantMessage.bubble.textContent) {
+      assistantMessage.bubble.textContent = "没有生成可用的回答，请换一种问法再试。";
+    }
+    state.busy = false;
+    $("sendBtn").disabled = false;
+    $("question").focus();
+    scrollConversation();
+  }
+
+  /** 将一条已解析事件分发到对应界面更新逻辑。 */
+  function handleStreamEvent({ event, data }) {
+    // 过程事件说明智能体正在做什么，文本和来源事件组成最终回答。
+    if (event === "meta") {
+      state.sessionId = data.session_id || state.sessionId;
+      return;
+    }
+    if (event === "plan") {
+      if (data.source === "cache") {
+        addAgentStep(assistantMessage, "命中课程热点缓存", "success");
+        $("chatStatus").textContent = "命中热点缓存";
+      } else {
+        const retry = Number(data.retry || 0);
+        const prefix = retry ? `第 ${retry} 次重试规划` : "任务规划完成";
+        addAgentStep(assistantMessage, `${prefix}：${data.summary || "选择课程工具"}`, "active");
+        $("chatStatus").textContent = retry ? "Agent 正在调整检索策略" : "Agent 正在调用工具";
+      }
+      return;
+    }
+    if (event === "tool_start") {
+      addAgentStep(assistantMessage, `正在${toolLabel(data.tool)}`, "active");
+      $("chatStatus").textContent = `正在${toolLabel(data.tool)}`;
+      return;
+    }
+    if (event === "tool_result") {
+      addAgentStep(
+        assistantMessage,
+        `${data.ok ? "完成" : "失败"}：${data.summary || toolLabel(data.tool)}`,
+        data.ok ? "success" : "failed",
+      );
+      return;
+    }
+    if (event === "reflection") {
+      if (data.sufficient) {
+        addAgentStep(assistantMessage, `证据校验通过：${data.reason || "可以生成回答"}`, "success");
+        $("chatStatus").textContent = "证据充分，正在生成回答";
+      } else if (data.should_retry) {
+        addAgentStep(
+          assistantMessage,
+          `证据不足，准备重试：${data.next_query || data.reason || ""}`,
+          "retry",
+        );
+        $("chatStatus").textContent = "证据不足，Agent 正在重试";
+      } else {
+        addAgentStep(assistantMessage, `证据不足，执行兜底：${data.reason || ""}`, "failed");
+        $("chatStatus").textContent = "证据不足，正在兜底";
+      }
+      return;
+    }
+    if (event === "token") {
+      answer += data.content || "";
+      assistantMessage.bubble.textContent = answer;
+      scrollConversation();
+      return;
+    }
+    if (event === "sources") {
+      renderSources(assistantMessage, data);
+      scrollConversation();
+      return;
+    }
+    if (event === "done") {
+      renderFeedback(assistantMessage, data.qa_id);
+      assistantMessage.wrapper.classList.remove("streaming");
+      const latency = Number(data.latency_ms || 0);
+      const retries = Number(data.retry_count || 0);
+      const retryLabel = retries ? ` · 重试 ${retries} 次` : "";
+      $("chatStatus").textContent = `完成 · ${latency}ms${retryLabel}${data.cache_hit ? " · 命中缓存" : ""}`;
+      return;
+    }
+    if (event === "error") {
+      assistantMessage.bubble.textContent = data.message || "回答生成失败，请稍后重试";
+      assistantMessage.wrapper.classList.remove("streaming");
+    }
+  }
+}
+
+/** 根据当前内容调整多行输入框高度。 */
+function resizeQuestionInput() {
+  const textarea = $("question");
+  textarea.style.height = "auto";
+  textarea.style.height = `${Math.min(textarea.scrollHeight, 144)}px`;
+}
+
+/** 打开并重置创建课程弹窗。 */
+function openCourseModal() {
+  $("courseName").value = "";
+  $("courseModal").showModal();
+  window.setTimeout(() => $("courseName").focus(), 50);
+}
+
+/** 关闭创建课程弹窗。 */
+function closeCourseModal() {
+  $("courseModal").close();
+}
+
+/** 提交新课程名称并刷新课程导航。 */
+async function createCourse(event) {
+  event.preventDefault();
+  const name = $("courseName").value.trim();
+  if (!name) return;
+  try {
+    const response = await api("/api/courses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    if (!response.ok) throw await responseError(response, "课程创建失败");
+    const course = await response.json();
+    closeCourseModal();
+    showToast(`课程「${name}」已创建`);
+    await loadCourses(course.id);
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+/** 绑定登录、导航、上传和问答所需的页面事件。 */
+function bindEvents() {
+  $("loginForm").addEventListener("submit", login);
+  $("togglePassword").addEventListener("click", () => {
+    const password = $("password");
+    const showing = password.type === "text";
+    password.type = showing ? "password" : "text";
+    $("togglePassword").setAttribute("aria-label", showing ? "显示密码" : "隐藏密码");
+    $("togglePassword").innerHTML = `<i data-lucide="${showing ? "eye" : "eye-off"}"></i>`;
+    refreshIcons();
+  });
+
+  document.querySelectorAll(".demo-account").forEach((button) => {
+    button.addEventListener("click", () => {
+      $("username").value = button.dataset.user;
+      $("password").value = button.dataset.password;
+      $("loginStatus").textContent = "";
+    });
+  });
+
+  $("courseList").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-course-id]");
+    if (button) selectCourse(Number(button.dataset.courseId));
+  });
+
+  $("docList").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-doc-action]");
+    const item = event.target.closest("[data-document-id]");
+    if (button && item) changeDocument(item.dataset.documentId, button.dataset.docAction);
+  });
+
+  $("openCourseModal").addEventListener("click", openCourseModal);
+  $("newCourseBtn").addEventListener("click", openCourseModal);
+  $("closeCourseModal").addEventListener("click", closeCourseModal);
+  $("cancelCourseModal").addEventListener("click", closeCourseModal);
+  $("courseForm").addEventListener("submit", createCourse);
+  $("courseModal").addEventListener("click", (event) => {
+    if (event.target === $("courseModal")) closeCourseModal();
+  });
+
+  $("dropzone").addEventListener("click", () => $("fileInput").click());
+  $("fileInput").addEventListener("change", () => chooseFile($("fileInput").files[0]));
+  $("clearFile").addEventListener("click", clearSelectedFile);
+  $("uploadBtn").addEventListener("click", uploadDocument);
+  $("refreshDocs").addEventListener("click", loadDocuments);
+
+  ["dragenter", "dragover"].forEach((name) => {
+    $("dropzone").addEventListener(name, (event) => {
+      event.preventDefault();
+      $("dropzone").classList.add("dragging");
+    });
+  });
+  ["dragleave", "drop"].forEach((name) => {
+    $("dropzone").addEventListener(name, (event) => {
+      event.preventDefault();
+      $("dropzone").classList.remove("dragging");
+    });
+  });
+  $("dropzone").addEventListener("drop", (event) => chooseFile(event.dataTransfer.files[0]));
+
+  $("newChatBtn").addEventListener("click", () => {
+    resetConversation();
+    showToast("已开始新对话");
+  });
+  $("sendBtn").addEventListener("click", () => sendQuestion());
+  $("question").addEventListener("input", resizeQuestionInput);
+  $("question").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      sendQuestion();
+    }
+  });
+  document.querySelectorAll("[data-prompt]").forEach((button) => {
+    button.addEventListener("click", () => sendQuestion(button.dataset.prompt));
+  });
+
+  $("logoutBtn").addEventListener("click", () => logout());
+  $("sidebarOpen").addEventListener("click", () => document.body.classList.add("sidebar-open"));
+  $("sidebarClose").addEventListener("click", () => document.body.classList.remove("sidebar-open"));
+  $("mobileScrim").addEventListener("click", () => document.body.classList.remove("sidebar-open"));
+  $("resourceToggle").addEventListener("click", () => document.body.classList.add("context-open"));
+  $("contextClose").addEventListener("click", () => document.body.classList.remove("context-open"));
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      document.body.classList.remove("sidebar-open", "context-open");
+    }
+  });
+}
+
+/** 根据当前标签页已有登录状态初始化页面。 */
+async function init() {
+  bindEvents();
+  refreshIcons();
+  if (state.token && state.user) {
+    setLoggedInView();
+    await loadCourses();
+  } else {
+    setLoggedOutView();
+  }
+}
+
+init();

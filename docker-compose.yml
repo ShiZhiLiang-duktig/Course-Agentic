@@ -1,0 +1,62 @@
+# 课程智能体的本地基础设施。
+# 接口进程和后台任务进程不在此文件中启动，这里只负责它们依赖的服务。
+services:
+  mysql:
+    # 业务事实来源：用户、课程、文档状态和问答历史。
+    image: mysql:8.0
+    container_name: rag-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root123
+      MYSQL_DATABASE: course_rag
+      MYSQL_USER: rag
+      MYSQL_PASSWORD: rag123
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot123"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    # 会话历史和热点答案缓存，开发环境中允许丢失。
+    image: redis:7
+    container_name: rag-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+  rabbitmq:
+    # 异步文档入库队列及死信处理拓扑。
+    image: rabbitmq:3.13-management
+    container_name: rag-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: rag
+      RABBITMQ_DEFAULT_PASS: rag123
+    ports:
+      - "5672:5672"    # 消息协议端口
+      - "15672:15672"  # 管理界面端口
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+
+  chroma:
+    # 语义检索使用的派生向量索引。
+    image: chromadb/chroma:0.5.23
+    container_name: rag-chroma
+    environment:
+      IS_PERSISTENT: "TRUE"
+      ANONYMIZED_TELEMETRY: "FALSE"
+    ports:
+      - "8001:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+
+volumes:
+  mysql_data:
+  redis_data:
+  rabbitmq_data:
+  chroma_data:

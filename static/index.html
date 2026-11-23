@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#17231d" />
+  <title>砚知 · 课程知识工作台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+
+  <!-- 登录页面，登录成功后由脚本切换为工作区。 -->
+  <section class="auth-view" id="authView">
+    <div class="auth-atmosphere" aria-hidden="true">
+      <span class="auth-index">COURSE / INTELLIGENCE / 01</span>
+    </div>
+
+    <div class="auth-story">
+      <div class="brand brand-light">
+        <span class="brand-mark"><i data-lucide="library-big"></i></span>
+        <span class="brand-wordmark">砚知</span>
+        <span class="brand-divider"></span>
+        <span class="brand-subtitle">课程知识工作台</span>
+      </div>
+
+      <div class="auth-copy">
+        <p class="eyebrow eyebrow-light">COURSE-GROUNDED ANSWERS</p>
+        <h1>让课程资料<br />成为可追溯的答案。</h1>
+        <p class="auth-description">
+          从资料检索到多轮问答，在一个安静、清楚的工作空间里完成。
+        </p>
+      </div>
+
+      <div class="auth-footnote">
+        <span class="signal-dot"></span>
+        <span>资料驱动</span>
+        <span class="footnote-line"></span>
+        <span>来源可追溯</span>
+      </div>
+    </div>
+
+    <div class="auth-panel">
+      <div class="auth-panel-inner">
+        <div class="mobile-brand">
+          <span class="brand-mark"><i data-lucide="library-big"></i></span>
+          <span class="brand-wordmark">砚知</span>
+        </div>
+
+        <div class="auth-heading">
+          <p class="eyebrow">WELCOME BACK</p>
+          <h2>进入知识空间</h2>
+          <p>使用课程账号登录，继续你的研究与学习。</p>
+        </div>
+
+        <form class="login-form" id="loginForm">
+          <label class="field">
+            <span class="field-label">账号</span>
+            <span class="field-control">
+              <i data-lucide="user-round"></i>
+              <input id="username" name="username" type="text" autocomplete="username" value="teacher" required />
+            </span>
+          </label>
+
+          <label class="field">
+            <span class="field-label">密码</span>
+            <span class="field-control">
+              <i data-lucide="lock-keyhole"></i>
+              <input id="password" name="password" type="password" autocomplete="current-password" value="123456" required />
+              <button class="icon-button field-action" id="togglePassword" type="button" aria-label="显示密码">
+                <i data-lucide="eye"></i>
+              </button>
+            </span>
+          </label>
+
+          <div class="login-error" id="loginStatus" role="alert"></div>
+
+          <button class="primary-button login-button" id="loginBtn" type="submit">
+            <span>登录工作台</span>
+            <i data-lucide="arrow-right"></i>
+          </button>
+        </form>
+
+        <div class="demo-accounts">
+          <span>演示账号</span>
+          <button type="button" class="demo-account" data-user="teacher" data-password="123456">
+            <span class="demo-avatar">T</span>
+            教师
+          </button>
+          <button type="button" class="demo-account" data-user="student" data-password="123456">
+            <span class="demo-avatar">S</span>
+            学生
+          </button>
+        </div>
+
+        <p class="auth-legal">仅限已授权的课程成员访问</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 已登录工作区：课程导航、问答区域和资料库。 -->
+  <div class="app-view hidden" id="appView">
+    <div class="mobile-scrim" id="mobileScrim"></div>
+
+    <!-- 左侧栏：课程选择、账号和会话操作。 -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <div class="brand brand-light">
+          <span class="brand-mark"><i data-lucide="library-big"></i></span>
+          <span class="brand-wordmark">砚知</span>
+        </div>
+        <button class="icon-button sidebar-close" id="sidebarClose" type="button" aria-label="关闭课程导航">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-heading">
+          <span>课程空间</span>
+          <button class="icon-button icon-button-dark teacher-only hidden" id="openCourseModal" type="button" aria-label="新建课程">
+            <i data-lucide="plus"></i>
+          </button>
+        </div>
+        <nav class="course-list" id="courseList" aria-label="课程列表"></nav>
+        <button class="new-course-button teacher-only hidden" id="newCourseBtn" type="button">
+          <i data-lucide="plus"></i>
+          <span>新建课程</span>
+        </button>
+      </div>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="sidebar-note">
+        <i data-lucide="shield-check"></i>
+        <div>
+          <strong>私有知识空间</strong>
+          <span>回答仅基于当前课程资料</span>
+        </div>
+      </div>
+
+      <div class="profile-block">
+        <span class="profile-avatar" id="profileAvatar">T</span>
+        <div class="profile-copy">
+          <strong id="userName">未登录</strong>
+          <span id="userRole">访客</span>
+        </div>
+        <button class="icon-button icon-button-dark" id="logoutBtn" type="button" aria-label="退出登录">
+          <i data-lucide="log-out"></i>
+        </button>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <button class="icon-button mobile-menu" id="sidebarOpen" type="button" aria-label="打开课程导航">
+          <i data-lucide="panel-left"></i>
+        </button>
+
+        <div class="course-heading">
+          <div class="breadcrumb"><span>课程空间</span><i data-lucide="chevron-right"></i><span id="breadcrumbCourse">未选择</span></div>
+          <h1 id="currentCourseName">选择一门课程</h1>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="index-status" id="indexStatus">
+            <span class="status-pulse"></span>
+            <span id="indexStatusText">等待资料</span>
+          </div>
+          <button class="ghost-button" id="newChatBtn" type="button">
+            <i data-lucide="square-pen"></i>
+            <span>新对话</span>
+          </button>
+          <button class="icon-button resource-toggle" id="resourceToggle" type="button" aria-label="打开资料库">
+            <i data-lucide="panel-right"></i>
+          </button>
+        </div>
+      </header>
+
+      <div class="workspace-body">
+        <!-- 主问答区域，消息由前端脚本渲染。 -->
+        <main class="chat-pane">
+          <div class="conversation" id="conversation">
+            <section class="empty-state" id="emptyState">
+              <div class="empty-emblem">
+                <i data-lucide="sparkles"></i>
+              </div>
+              <p class="eyebrow">ASK YOUR COURSE</p>
+              <h2>今天想从资料中<br />了解什么？</h2>
+              <p class="empty-hint">问题越具体，检索到的课程内容越准确。</p>
+              <div class="prompt-grid">
+                <button class="prompt-card" type="button" data-prompt="请总结这门课程的核心知识点。">
+                  <span class="prompt-number">01</span>
+                  <span>总结课程核心知识点</span>
+                  <i data-lucide="arrow-up-right"></i>
+                </button>
+                <button class="prompt-card" type="button" data-prompt="帮我梳理这门课程的知识框架。">
+                  <span class="prompt-number">02</span>
+                  <span>梳理知识框架</span>
+                  <i data-lucide="arrow-up-right"></i>
+                </button>
+                <button class="prompt-card" type="button" data-prompt="请解释资料中的重点概念，并给出例子。">
+                  <span class="prompt-number">03</span>
+                  <span>解释重点概念</span>
+                  <i data-lucide="arrow-up-right"></i>
+                </button>
+              </div>
+            </section>
+            <div class="message-list" id="messageList" aria-live="polite"></div>
+          </div>
+
+          <div class="composer-area">
+            <div class="composer" id="composer">
+              <textarea id="question" rows="1" maxlength="1000" placeholder="向这门课程提问..." aria-label="输入问题"></textarea>
+              <button class="send-button" id="sendBtn" type="button" aria-label="发送问题">
+                <i data-lucide="arrow-up"></i>
+              </button>
+            </div>
+            <div class="composer-meta">
+              <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
+              <span class="chat-status" id="chatStatus"></span>
+            </div>
+          </div>
+        </main>
+
+        <!-- 右侧资料面板：上传、文档状态和管理操作。 -->
+        <aside class="context-panel" id="contextPanel">
+          <div class="context-header">
+            <div>
+              <p class="eyebrow">SOURCE LIBRARY</p>
+              <h2>课程资料</h2>
+            </div>
+            <div class="context-actions">
+              <button class="icon-button" id="refreshDocs" type="button" aria-label="刷新资料">
+                <i data-lucide="refresh-cw"></i>
+              </button>
+              <button class="icon-button mobile-only" id="contextClose" type="button" aria-label="关闭资料库">
+                <i data-lucide="x"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="document-summary">
+            <div>
+              <strong id="docCount">0</strong>
+              <span>份资料</span>
+            </div>
+            <div>
+              <strong id="chunkCount">0</strong>
+              <span>个知识片段</span>
+            </div>
+          </div>
+
+          <section class="upload-section teacher-only hidden" id="uploadSection">
+            <input id="fileInput" type="file" accept=".pdf,.md,.markdown" hidden />
+            <button class="dropzone" id="dropzone" type="button">
+              <span class="dropzone-icon"><i data-lucide="cloud-upload"></i></span>
+              <span class="dropzone-title">上传新的课程资料</span>
+              <span class="dropzone-hint">点击选择或拖入 PDF / Markdown</span>
+            </button>
+            <div class="selected-file hidden" id="selectedFile">
+              <div class="file-mini-icon"><i data-lucide="file-text"></i></div>
+              <div>
+                <strong id="selectedFileName"></strong>
+                <span id="selectedFileSize"></span>
+              </div>
+              <button class="icon-button" id="clearFile" type="button" aria-label="移除文件">
+                <i data-lucide="x"></i>
+              </button>
+            </div>
+            <button class="secondary-button upload-button hidden" id="uploadBtn" type="button">
+              <i data-lucide="upload"></i>
+              <span>上传并建立索引</span>
+            </button>
+          </section>
+
+          <div class="document-list-header">
+            <span>全部资料</span>
+            <span id="docListStatus"></span>
+          </div>
+          <div class="document-list" id="docList"></div>
+          <div class="empty-documents" id="emptyDocuments">
+            <i data-lucide="files"></i>
+            <strong>还没有课程资料</strong>
+            <span>上传资料后即可开始提问</span>
+          </div>
+
+          <div class="context-footer">
+            <i data-lucide="scan-text"></i>
+            <span>回答将标注实际引用的资料与页码</span>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- 创建课程弹窗，仅教师或管理员可使用。 -->
+  <dialog class="modal" id="courseModal">
+    <form class="modal-card" id="courseForm">
+      <div class="modal-heading">
+        <div>
+          <p class="eyebrow">NEW COURSE</p>
+          <h2>新建课程空间</h2>
+        </div>
+        <button class="icon-button" id="closeCourseModal" type="button" aria-label="关闭">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <label class="field">
+        <span class="field-label">课程名称</span>
+        <span class="field-control">
+          <i data-lucide="book-open"></i>
+          <input id="courseName" type="text" maxlength="100" placeholder="例如：数据结构与算法" required />
+        </span>
+      </label>
+      <div class="modal-actions">
+        <button class="ghost-button" id="cancelCourseModal" type="button">取消</button>
+        <button class="primary-button" type="submit">
+          <span>创建课程</span>
+          <i data-lucide="arrow-right"></i>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/vendor/lucide.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

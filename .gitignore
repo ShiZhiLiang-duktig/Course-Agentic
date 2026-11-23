@@ -1,0 +1,44 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 本地配置与密钥：只提交 .env.example
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE 与系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# 日志与临时测试输出
+*.log
+.baseline.txt
+.test_now.txt
+
+# 运行时数据：可能包含本地文档内容与个人信息
+data/
+chroma_data/
+*.sqlite3
+
+# 个人材料与中间产物，不属于开源范围
+.workbuddy/
+output/
+docs/generated/
+docs/面试准备-*.md
+scripts/build_interview_doc.py
+eval/chunks_dump.txt
+eval/*.results.json
+eval/golden_results.json
