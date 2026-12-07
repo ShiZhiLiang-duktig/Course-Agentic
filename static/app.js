@@ -525,21 +525,22 @@ function scrollConversation() {
 
 /** 在助手回答下方展示去重后的引用来源。 */
 function renderSources(message, sources) {
-  // 后端已经完成引用去重，这里只负责渲染。
+  // 后端顺序对应回答引用编号；网页只按原顺序标号，不重新排序。
   if (!Array.isArray(sources) || !sources.length) return;
   message.content.querySelector(".source-list")?.remove();
   const list = document.createElement("div");
   list.className = "source-list";
-  sources.forEach((source) => {
+  sources.forEach((source, index) => {
+    const citation = `[${index + 1}]`;
     const score = Math.max(0, Math.min(100, Math.round(Number(source.score || 0) * 100)));
     const label = source.filename || "课程资料";
     const page = source.page ? ` · 第 ${source.page} 页` : "";
     const chip = document.createElement("span");
     chip.className = "source-chip";
-    chip.title = `${label}${page} · 相似度 ${score}%`;
+    chip.title = `${citation} ${label}${page} · 相似度 ${score}%`;
     chip.innerHTML = `
       <i data-lucide="file-text"></i>
-      <span>${escapeHtml(label)}${escapeHtml(page)}</span>
+      <span>${citation} ${escapeHtml(label)}${escapeHtml(page)}</span>
       <span class="source-score">${score}%</span>
     `;
     list.appendChild(chip);
