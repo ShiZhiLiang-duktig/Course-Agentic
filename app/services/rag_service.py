@@ -31,14 +31,30 @@ def best_score(items: list[dict]) -> float:
     return max((float(item.get("score", 0.0)) for item in items), default=0.0)
 
 
-def build_context(items: list[dict]) -> str:
-    """将证据格式化为带稳定编号的上下文，供回答引用。"""
-    blocks = []
-    for idx, item in enumerate(items, start=1):
+def _source_groups(items: list[dict]) -> list[list[dict]]:
+    """按首次命中的顺序分组；缺少可靠定位信息的片段不合并。"""
+    groups: dict[tuple, list[dict]] = {}
+    for index, item in enumerate(items):
         meta = item.get("metadata") or {}
+        document_id, page = meta.get("document_id"), meta.get("page")
+        key = (
+            ("page", document_id, page)
+            if document_id is not None and page is not None
+            else ("chunk", index)
+        )
+        groups.setdefault(key, []).append(item)
+    return list(groups.values())
+
+
+def build_context(items: list[dict]) -> str:
+    """同一页的所有片段共享一个引用号，编号与来源列表一致。"""
+    blocks = []
+    for idx, group in enumerate(_source_groups(items), start=1):
+        meta = group[0].get("metadata") or {}
+        text = "\n\n".join(item.get("text") or "" for item in group)
         blocks.append(
-            f"[{idx}] 来源：{meta.get('filename', '未知文档')}"
-            f"（第 {meta.get('page', '?')} 页）\n{item.get('text', '')}"
+            f"[{idx}] 来源：{meta.get('filename') or '未知文档'}"
+            f"（第 {meta.get('page') or '?'} 页）\n{text}"
         )
     return "\n\n".join(blocks)
 
@@ -137,15 +153,11 @@ def summarize_observations(observations: list[dict[str, Any]]) -> str:
 
 
 def build_sources(items: list[dict]) -> list[dict]:
-    """按文档和页码去重引用元数据。"""
-    seen = set()
+    """按提示词引用号的顺序返回来源。[n] 对应列表的第 n 项。"""
     sources = []
-    for item in items:
+    for group in _source_groups(items):
+        item = group[0]
         meta = item.get("metadata") or {}
-        key = (meta.get("document_id"), meta.get("page"))
-        if key in seen:
-            continue
-        seen.add(key)
         sources.append(
             {
                 "document_id": meta.get("document_id"),

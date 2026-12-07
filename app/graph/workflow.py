@@ -44,17 +44,18 @@ def build_graph():
     builder = StateGraph(QAState)
     # 先拆解再规划：复杂问题在进入工具体系前就被拆成可独立检索的子问题。
     builder.add_node("decompose", decompose_node)
-    builder.add_node("plan", plan_node)
+    # 节点名不能与 QAState 中的 plan 字段冲突。
+    builder.add_node("plan_tools", plan_node)
     builder.add_node("execute_tools", execute_tools_node)
     builder.add_node("reflect", reflect_node)
     builder.add_node("generate", generate_node)
     builder.add_node("fallback", fallback_node)
 
     builder.add_edge(START, "decompose")
-    builder.add_edge("decompose", "plan")
+    builder.add_edge("decompose", "plan_tools")
     # 计划至少需要一个工具调用，否则安全地进入兜底。
     builder.add_conditional_edges(
-        "plan",
+        "plan_tools",
         route_after_plan,
         {"execute_tools": "execute_tools", "fallback": "fallback"},
     )
@@ -63,7 +64,7 @@ def build_graph():
     builder.add_conditional_edges(
         "reflect",
         route_after_reflect,
-        {"generate": "generate", "plan": "plan", "fallback": "fallback"},
+        {"generate": "generate", "plan": "plan_tools", "fallback": "fallback"},
     )
     builder.add_edge("generate", END)
     builder.add_edge("fallback", END)

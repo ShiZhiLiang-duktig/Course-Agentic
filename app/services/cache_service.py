@@ -23,7 +23,8 @@ def _normalize(question: str) -> str:
 def _key(course_id: int, question: str) -> str:
     """构建带课程范围的键，避免相同问题跨课程命中。"""
     digest = hashlib.sha1(_normalize(question).encode("utf-8")).hexdigest()
-    return f"qa:hot:{course_id}:{digest}"
+    # 不重放使用旧版片段编号的答案；课程清理的通配符仍可命中两个版本。
+    return f"qa:hot:{course_id}:v2:{digest}"
 
 
 async def get_hot(course_id: int, question: str) -> dict | None:
