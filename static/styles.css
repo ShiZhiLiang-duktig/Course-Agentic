@@ -1248,6 +1248,23 @@ svg {
   white-space: nowrap;
 }
 
+/* 引用按钮像正文链接，但保留原生键盘操作与焦点反馈。 */
+.message-citation {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.message-citation:focus-visible,
+.source-chip:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .source-score {
   color: #88958e;
 }

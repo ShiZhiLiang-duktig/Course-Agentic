@@ -13,9 +13,24 @@ class Element {
     this.className = "";
     this.classList = { add() {}, remove() {} };
     this.style = {};
+    this.events = {};
   }
-  addEventListener() {}
-  focus() {}
+  addEventListener(type, callback) { this.events[type] = callback; }
+  click() { this.events.click?.(); }
+  focus() { this.focused = true; }
+  scrollIntoView() { this.scrolled = true; }
+  setAttribute(name, value) { this[name] = value; }
+  replaceChildren(...children) {
+    this.text = "";
+    this.children = children;
+  }
+  set textContent(value) {
+    this.text = value;
+    this.children = [];
+  }
+  get textContent() {
+    return (this.text || "") + this.children.map((child) => child.textContent).join("");
+  }
   appendChild(child) {
     this.children.push(child);
   }
@@ -23,7 +38,7 @@ class Element {
     const className = selector.slice(1);
     for (const child of this.children) {
       if (child.className === className) return child;
-      const match = child.querySelector(selector);
+      const match = child.querySelector?.(selector);
       if (match) return match;
     }
     return null;
@@ -59,7 +74,8 @@ async function simulateAnswer(cacheHit) {
   const sse = [
     ["meta", { session_id: "fixture", cache_hit: cacheHit }],
     ["plan", { source: cacheHit ? "cache" : "local" }],
-    ["token", { content: "见讲义第八页。[2]" }],
+    ["token", { content: "见讲义第八页。[" }],
+    ["token", { content: "2] [99] <b>原文</b>" }],
     ["sources", sources],
     ["done", { cache_hit: cacheHit, latency_ms: 5 }],
   ].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
@@ -69,6 +85,7 @@ async function simulateAnswer(cacheHit) {
       body: new Element(),
       getElementById,
       createElement: (tag) => new Element(tag),
+      createTextNode: (textContent) => ({ textContent }),
       querySelectorAll: () => [],
       addEventListener() {},
     },
@@ -84,20 +101,37 @@ async function simulateAnswer(cacheHit) {
   });
   await vm.runInContext(app, context);
   await vm.runInContext('state.currentCourseId = 1; sendQuestion("解释示例")', context);
-  assert.equal(requestCount, 1);
+  await vm.runInContext('sendQuestion("再解释一次")', context);
+  assert.equal(requestCount, 2);
   const answer = getElementById("messageList").children[1];
-  assert.equal(answer.querySelector(".message-bubble").textContent, "见讲义第八页。[2]");
+  const second = getElementById("messageList").children[3];
+  assert.equal(answer.querySelector(".message-bubble").textContent, "见讲义第八页。[2] [99] <b>原文</b>");
   if (cacheHit) assert.match(getElementById("chatStatus").textContent, /命中缓存/);
-  return answer.querySelector(".source-list").children;
+  return { first: answer, second, chips: answer.querySelector(".source-list").children };
 }
 
 for (const cacheHit of [false, true]) {
   test(`answer citation numbers identify rendered source pages (cacheHit: ${cacheHit})`, async () => {
-    const chips = await simulateAnswer(cacheHit);
+    const { first, second, chips } = await simulateAnswer(cacheHit);
     assert.equal(chips.length, 3);
     assert.match(chips[0].html, /\[1\] 课程讲义\.pdf · 第 3 页/);
     assert.match(chips[1].html, /\[2\] 课程讲义\.pdf · 第 8 页/);
     assert.match(chips[1].title, /^\[2\] 课程讲义\.pdf · 第 8 页 · 相似度 88%$/);
     assert.match(chips[2].html, /\[3\] 练习册 &amp; 附录\.pdf · 第 3 页/);
+    const firstRef = first.querySelector(".message-citation");
+    const secondRef = second.querySelector(".message-citation");
+    assert.ok(firstRef, "a valid answer citation should be focusable and actionable");
+    assert.equal(firstRef.tag, "button");
+    assert.equal(firstRef.type, "button");
+    assert.equal(firstRef.textContent, "[2]");
+    assert.equal(first.querySelector(".message-bubble").children.filter((node) => node.tag === "button").length, 1);
+    secondRef.click();
+    const secondChip = second.querySelector(".source-list").children[1];
+    assert.equal(chips[1].focused, undefined);
+    assert.equal(secondChip.focused, true);
+    assert.equal(secondChip.scrolled, true);
+    assert.equal(secondChip.tabIndex, -1);
+    firstRef.click();
+    assert.equal(chips[1].focused, true);
   });
 }

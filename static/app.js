@@ -526,17 +526,18 @@ function scrollConversation() {
 /** 在助手回答下方展示去重后的引用来源。 */
 function renderSources(message, sources) {
   // 后端顺序对应回答引用编号；网页只按原顺序标号，不重新排序。
-  if (!Array.isArray(sources) || !sources.length) return;
   message.content.querySelector(".source-list")?.remove();
+  if (!Array.isArray(sources) || !sources.length) return [];
   const list = document.createElement("div");
   list.className = "source-list";
-  sources.forEach((source, index) => {
+  const cards = sources.map((source, index) => {
     const citation = `[${index + 1}]`;
     const score = Math.max(0, Math.min(100, Math.round(Number(source.score || 0) * 100)));
     const label = source.filename || "课程资料";
     const page = source.page ? ` · 第 ${source.page} 页` : "";
     const chip = document.createElement("span");
     chip.className = "source-chip";
+    chip.tabIndex = -1;
     chip.title = `${citation} ${label}${page} · 相似度 ${score}%`;
     chip.innerHTML = `
       <i data-lucide="file-text"></i>
@@ -544,9 +545,43 @@ function renderSources(message, sources) {
       <span class="source-score">${score}%</span>
     `;
     list.appendChild(chip);
+    return chip;
   });
   message.content.appendChild(list);
   refreshIcons();
+  return cards;
+}
+
+/** 仅把能在本条消息内定位的引用变为按钮；其余回答保持纯文本。 */
+function renderAnswerCitations(bubble, answer, cards) {
+  if (!cards.length) {
+    bubble.textContent = answer;
+    return;
+  }
+  const nodes = [];
+  let cursor = 0;
+  for (const match of answer.matchAll(/\[([1-9]\d*)\]/g)) {
+    const card = cards[Number(match[1]) - 1];
+    if (!card) continue;
+    nodes.push(document.createTextNode(answer.slice(cursor, match.index)));
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "message-citation";
+    button.textContent = match[0];
+    button.setAttribute("aria-label", `查看引用 ${match[0]} 的来源`);
+    button.addEventListener("click", () => {
+      card.focus({ preventScroll: true });
+      card.scrollIntoView({ block: "nearest" });
+    });
+    nodes.push(button);
+    cursor = match.index + match[0].length;
+  }
+  if (!nodes.length) {
+    bubble.textContent = answer;
+    return;
+  }
+  nodes.push(document.createTextNode(answer.slice(cursor)));
+  bubble.replaceChildren(...nodes);
 }
 
 /** 渲染有用性评价控件，并为对应问答提交反馈。 */
@@ -639,6 +674,7 @@ async function sendQuestion(questionOverride = null) {
   addMessage("user", question);
   const assistantMessage = addMessage("assistant", "");
   let answer = "";
+  let sourceCards = [];
   let streamBuffer = "";
 
   try {
@@ -743,12 +779,13 @@ async function sendQuestion(questionOverride = null) {
     }
     if (event === "token") {
       answer += data.content || "";
-      assistantMessage.bubble.textContent = answer;
+      renderAnswerCitations(assistantMessage.bubble, answer, sourceCards);
       scrollConversation();
       return;
     }
     if (event === "sources") {
-      renderSources(assistantMessage, data);
+      sourceCards = renderSources(assistantMessage, data);
+      renderAnswerCitations(assistantMessage.bubble, answer, sourceCards);
       scrollConversation();
       return;
     }
