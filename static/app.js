@@ -527,7 +527,8 @@ function scrollConversation() {
 function renderSources(message, sources) {
   // 后端顺序对应回答引用编号；网页只按原顺序标号，不重新排序。
   message.content.querySelector(".source-list")?.remove();
-  if (!Array.isArray(sources) || !sources.length) return [];
+  message.content.querySelector(".citation-return")?.remove();
+  if (!Array.isArray(sources) || !sources.length) return null;
   const list = document.createElement("div");
   list.className = "source-list";
   const cards = sources.map((source, index) => {
@@ -547,17 +548,30 @@ function renderSources(message, sources) {
     list.appendChild(chip);
     return chip;
   });
+  const returnButton = document.createElement("button");
+  returnButton.type = "button";
+  returnButton.className = "message-citation citation-return";
+  returnButton.textContent = "返回引用处";
+  returnButton.hidden = true;
   message.content.appendChild(list);
+  message.content.appendChild(returnButton);
   refreshIcons();
-  return cards;
+  return { cards, returnButton };
 }
 
 /** 仅把能在本条消息内定位的引用变为按钮；其余回答保持纯文本。 */
-function renderAnswerCitations(bubble, answer, cards) {
-  if (!cards.length) {
+function renderAnswerCitations(bubble, answer, sourceNav) {
+  if (!sourceNav) {
     bubble.textContent = answer;
     return;
   }
+  const { cards, returnButton } = sourceNav;
+  // 流式回答重绘时，原引用按钮将被替换，不能留下指向旧节点的操作。
+  const clearReturn = () => {
+    returnButton.hidden = true;
+    returnButton.onclick = null;
+  };
+  clearReturn();
   const nodes = [];
   let cursor = 0;
   for (const match of answer.matchAll(/\[([1-9]\d*)\]/g)) {
@@ -570,6 +584,12 @@ function renderAnswerCitations(bubble, answer, cards) {
     button.textContent = match[0];
     button.setAttribute("aria-label", `查看引用 ${match[0]} 的来源`);
     button.addEventListener("click", () => {
+      returnButton.hidden = false;
+      returnButton.onclick = () => {
+        button.focus({ preventScroll: true });
+        button.scrollIntoView({ block: "nearest" });
+        clearReturn();
+      };
       card.focus({ preventScroll: true });
       card.scrollIntoView({ block: "nearest" });
     });
@@ -674,7 +694,7 @@ async function sendQuestion(questionOverride = null) {
   addMessage("user", question);
   const assistantMessage = addMessage("assistant", "");
   let answer = "";
-  let sourceCards = [];
+  let sourceNav = null;
   let streamBuffer = "";
 
   try {
@@ -779,13 +799,13 @@ async function sendQuestion(questionOverride = null) {
     }
     if (event === "token") {
       answer += data.content || "";
-      renderAnswerCitations(assistantMessage.bubble, answer, sourceCards);
+      renderAnswerCitations(assistantMessage.bubble, answer, sourceNav);
       scrollConversation();
       return;
     }
     if (event === "sources") {
-      sourceCards = renderSources(assistantMessage, data);
-      renderAnswerCitations(assistantMessage.bubble, answer, sourceCards);
+      sourceNav = renderSources(assistantMessage, data);
+      renderAnswerCitations(assistantMessage.bubble, answer, sourceNav);
       scrollConversation();
       return;
     }

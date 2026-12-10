@@ -1259,6 +1259,11 @@ svg {
   text-decoration: underline;
 }
 
+.citation-return {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
 .message-citation:focus-visible,
 .source-chip:focus {
   outline: 2px solid var(--accent);

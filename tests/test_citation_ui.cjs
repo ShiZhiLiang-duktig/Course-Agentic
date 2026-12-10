@@ -16,7 +16,7 @@ class Element {
     this.events = {};
   }
   addEventListener(type, callback) { this.events[type] = callback; }
-  click() { this.events.click?.(); }
+  click() { if (!this.hidden) { this.events.click?.(); this.onclick?.(); } }
   focus() { this.focused = true; }
   scrollIntoView() { this.scrolled = true; }
   setAttribute(name, value) { this[name] = value; }
@@ -37,7 +37,7 @@ class Element {
   querySelector(selector) {
     const className = selector.slice(1);
     for (const child of this.children) {
-      if (child.className === className) return child;
+      if (child.className?.split(" ").includes(className)) return child;
       const match = child.querySelector?.(selector);
       if (match) return match;
     }
@@ -75,7 +75,7 @@ async function simulateAnswer(cacheHit) {
     ["meta", { session_id: "fixture", cache_hit: cacheHit }],
     ["plan", { source: cacheHit ? "cache" : "local" }],
     ["token", { content: "见讲义第八页。[" }],
-    ["token", { content: "2] [99] <b>原文</b>" }],
+    ["token", { content: "2] 第一处[1]，第二处[1]。[99] <b>原文</b>" }],
     ["sources", sources],
     ["done", { cache_hit: cacheHit, latency_ms: 5 }],
   ].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
@@ -105,7 +105,7 @@ async function simulateAnswer(cacheHit) {
   assert.equal(requestCount, 2);
   const answer = getElementById("messageList").children[1];
   const second = getElementById("messageList").children[3];
-  assert.equal(answer.querySelector(".message-bubble").textContent, "见讲义第八页。[2] [99] <b>原文</b>");
+  assert.equal(answer.querySelector(".message-bubble").textContent, "见讲义第八页。[2] 第一处[1]，第二处[1]。[99] <b>原文</b>");
   if (cacheHit) assert.match(getElementById("chatStatus").textContent, /命中缓存/);
   return { first: answer, second, chips: answer.querySelector(".source-list").children };
 }
@@ -124,7 +124,7 @@ for (const cacheHit of [false, true]) {
     assert.equal(firstRef.tag, "button");
     assert.equal(firstRef.type, "button");
     assert.equal(firstRef.textContent, "[2]");
-    assert.equal(first.querySelector(".message-bubble").children.filter((node) => node.tag === "button").length, 1);
+    assert.equal(first.querySelector(".message-bubble").children.filter((node) => node.tag === "button").length, 3);
     secondRef.click();
     const secondChip = second.querySelector(".source-list").children[1];
     assert.equal(chips[1].focused, undefined);
@@ -133,5 +133,28 @@ for (const cacheHit of [false, true]) {
     assert.equal(secondChip.tabIndex, -1);
     firstRef.click();
     assert.equal(chips[1].focused, true);
+
+    const back = first.querySelector(".citation-return");
+    const otherBack = second.querySelector(".citation-return");
+    assert.ok(back, "the source should offer a way back to the exact citation");
+    assert.equal(back.type, "button");
+    assert.equal(back.textContent, "返回引用处");
+
+    const markers = first.querySelector(".message-bubble").children.filter((node) => node.textContent === "[1]");
+    const otherMarkers = second.querySelector(".message-bubble").children.filter((node) => node.textContent === "[1]");
+    assert.equal(markers.length, 2);
+    markers[1].click();
+    otherMarkers[0].click();
+    assert.equal(back.hidden, false);
+    assert.equal(otherBack.hidden, false);
+    back.click();
+    assert.equal(markers[0].focused, undefined);
+    assert.equal(markers[1].focused, true);
+    assert.equal(markers[1].scrolled, true);
+    assert.equal(otherMarkers[0].focused, undefined);
+    assert.equal(back.hidden, true);
+    assert.equal(otherBack.hidden, false);
+    otherBack.click();
+    assert.equal(otherMarkers[0].focused, true);
   });
 }
