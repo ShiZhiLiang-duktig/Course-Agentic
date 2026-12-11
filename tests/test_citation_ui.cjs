@@ -16,7 +16,7 @@ class Element {
     this.events = {};
   }
   addEventListener(type, callback) { this.events[type] = callback; }
-  click() { if (!this.hidden) { this.events.click?.(); this.onclick?.(); } }
+  click() { if (!this.hidden && !this.disabled) return this.events.click?.() ?? this.onclick?.(); }
   focus() { this.focused = true; }
   scrollIntoView() { this.scrolled = true; }
   setAttribute(name, value) { this[name] = value; }
@@ -94,6 +94,7 @@ function makeChatFixture(...streams) {
   };
   const messages = getElementById("messageList").children;
   let requestCount = 0;
+  const requests = [];
   const context = vm.createContext({
     document: {
       body: new Element(),
@@ -107,8 +108,9 @@ function makeChatFixture(...streams) {
     window: { requestAnimationFrame: (callback) => callback() },
     AbortController,
     TextDecoder,
-    fetch: async (path) => {
+    fetch: async (path, options) => {
       assert.equal(path, "/api/chat/stream");
+      requests.push(JSON.parse(options.body));
       assert.ok(requestCount < streams.length);
       return new Response(encodeSse(streams[requestCount++]));
     },
@@ -119,6 +121,7 @@ function makeChatFixture(...streams) {
     ask: (question) => vm.runInContext(`sendQuestion(${JSON.stringify(question)})`, context),
     messages,
     getElementById,
+    requests,
     get requestCount() { return requestCount; },
   };
 }
@@ -225,4 +228,45 @@ test("an evidence-based refusal is a complete response, not a stream error", asy
   assert.equal(f.messages[1].querySelector(".message-bubble").textContent, refusal);
   assert.equal(f.messages[1].querySelector(".source-list"), null);
   assert.match(f.getElementById("chatStatus").textContent, /^完成/);
+});
+
+test("retry replaces the latest failed answer in place without erasing a draft", async () => {
+  const failure = [
+    ["meta", { session_id: "fixture" }],
+    partial, ["error", { message: "生成失败，请稍后重试" }], failedDone,
+  ];
+  const f = makeChatFixture(failure, failure, citedFrames(true));
+  await f.ask("请解释原问题");
+  const failed = f.messages[1];
+  const firstRetry = failed.querySelector(".message-retry");
+  assert.ok(firstRetry, "a failed answer must offer one-click retry");
+  assert.equal(firstRetry.type, "button");
+  assert.equal(firstRetry.disabled, false);
+  const draft = f.getElementById("question");
+  draft.value = "下一问草稿";
+  await firstRetry.click();
+  assert.equal(f.messages.length, 2);
+  const retryAgain = failed.querySelector(".message-retry");
+  assert.ok(retryAgain);
+  assert.notEqual(retryAgain, firstRetry);
+  await retryAgain.click();
+  assert.equal(f.messages.length, 2);
+  assert.deepEqual(f.requests.map(({ question }) => question), ["请解释原问题", "请解释原问题", "请解释原问题"]);
+  assert.deepEqual(f.requests.map(({ session_id }) => session_id), [null, "fixture", "fixture"]);
+  assert.equal(draft.value, "下一问草稿");
+  assert.equal(failed.querySelector(".message-retry"), null);
+  assert.ok(failed.querySelector(".source-list"));
+  assert.ok(failed.querySelector(".message-citation"));
+  assert.match(f.getElementById("chatStatus").textContent, /完成.*命中缓存/);
+});
+
+test("moving on to a new question closes the previous retry action", async () => {
+  const f = makeChatFixture([partial, failedDone], citedFrames(false));
+  await f.ask("原问题");
+  const failed = f.messages[1];
+  assert.ok(failed.querySelector(".message-retry"));
+  await f.ask("新问题");
+  assert.equal(failed.querySelector(".message-retry"), null);
+  assert.equal(f.messages.length, 4);
+  assert.equal(f.requests[1].question, "新问题");
 });

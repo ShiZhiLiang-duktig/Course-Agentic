@@ -1274,6 +1274,10 @@ svg {
   color: #88958e;
 }
 
+.message-retry {
+  margin-top: 8px;
+}
+
 .message-tools {
   display: flex;
   align-items: center;

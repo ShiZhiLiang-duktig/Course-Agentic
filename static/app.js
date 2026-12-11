@@ -679,7 +679,7 @@ function toolLabel(name) {
 }
 
 /** 提交问题、消费事件流并展示智能体过程。 */
-async function sendQuestion(questionOverride = null) {
+async function sendQuestion(questionOverride = null, retryMessage = null) {
   // 每次请求使用独立中止控制器，切换会话时终止旧流，避免内容串入。
   const question = String(questionOverride ?? $("question").value).trim();
   if (!question || !state.currentCourseId || state.busy) return;
@@ -688,11 +688,22 @@ async function sendQuestion(questionOverride = null) {
   const controller = new AbortController();
   state.streamController = controller;
   $("sendBtn").disabled = true;
-  $("question").value = "";
-  resizeQuestionInput();
-  $("chatStatus").textContent = "Agent 正在理解问题";
-  addMessage("user", question);
-  const assistantMessage = addMessage("assistant", "");
+  // 只有最近失败的回答仍可原位重试；继续提问时不再改写更早的上下文。
+  $("messageList").querySelector(".message-retry")?.remove();
+  $("chatStatus").textContent = retryMessage ? "正在重新生成回答" : "Agent 正在理解问题";
+  let assistantMessage = retryMessage;
+  if (assistantMessage) {
+    assistantMessage.wrapper.classList.add("streaming");
+    assistantMessage.bubble.textContent = "";
+    assistantMessage.timeline?.replaceChildren();
+    assistantMessage.timeline?.classList.add("hidden");
+  } else {
+    $("question").value = "";
+    resizeQuestionInput();
+    addMessage("user", question);
+    assistantMessage = addMessage("assistant", "");
+  }
+  let retryButton = null;
   let answer = "";
   let sourceNav = null;
   let streamBuffer = "";
@@ -706,6 +717,13 @@ async function sendQuestion(questionOverride = null) {
     assistantMessage.bubble.textContent = message;
     assistantMessage.wrapper.classList.remove("streaming");
     $("chatStatus").textContent = "回答未完成";
+    retryButton = document.createElement("button");
+    retryButton.type = "button";
+    retryButton.className = "secondary-button message-retry";
+    retryButton.textContent = "重试这个问题";
+    retryButton.disabled = true;
+    retryButton.addEventListener("click", () => sendQuestion(question, assistantMessage));
+    assistantMessage.content.appendChild(retryButton);
   }
 
   try {
@@ -756,7 +774,9 @@ async function sendQuestion(questionOverride = null) {
     }
     state.busy = false;
     $("sendBtn").disabled = false;
-    $("question").focus();
+    if (retryButton) retryButton.disabled = false;
+    if (retryMessage && retryButton) retryButton.focus();
+    else $("question").focus();
     scrollConversation();
   }
 

@@ -196,7 +196,6 @@ async def _live_stream(
     parts: list[str] = []
     sources: list[dict] = []
     final_state: dict = {}
-    error_message: str | None = None
 
     try:
         async for event in workflow.astream_events(state):
@@ -220,6 +219,14 @@ async def _live_stream(
         logger.exception("回答生成失败：%s", exc)
         error_message = "生成失败，请稍后重试"
         yield sse_event("error", {"message": error_message})
+        # 失败轮次不写入问答记录或会话记忆，重试仍基于上一次完整对话。
+        yield sse_event("done", {
+            "qa_id": None,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "cache_hit": False,
+            "error": error_message,
+        })
+        return
 
     # 兜底可能只在最终状态中给出完整答案，不产生文本分片。
     answer = "".join(parts).strip() or str(final_state.get("answer", "")).strip()
@@ -239,7 +246,7 @@ async def _live_stream(
     await session_service.append_message(session_id, "user", question)
     await session_service.append_message(session_id, "assistant", answer)
     # 仅成功且带引用的回答写入热点缓存；澄清和兜底没有引用，天然不会进缓存。
-    if answer and sources and error_message is None:
+    if answer and sources:
         await cache_service.set_hot(course_id, question, answer, sources)
 
     yield sse_event(
@@ -248,7 +255,7 @@ async def _live_stream(
             "qa_id": qa_id,
             "latency_ms": latency,
             "cache_hit": False,
-            "error": error_message,
+            "error": None,
             "intent": final_state.get("intent", "qa"),
             "retry_count": final_state.get("retry_count", 0),
             "hop": final_state.get("hop", final_state.get("retry_count", 0)),
