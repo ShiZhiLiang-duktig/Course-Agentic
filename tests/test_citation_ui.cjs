@@ -32,7 +32,14 @@ class Element {
     return (this.text || "") + this.children.map((child) => child.textContent).join("");
   }
   appendChild(child) {
+    child.parent = this;
     this.children.push(child);
+  }
+  remove() {
+    if (this.parent) {
+      this.parent.children = this.parent.children.filter((child) => child !== this);
+      this.parent = null;
+    }
   }
   querySelector(selector) {
     const className = selector.slice(1);
@@ -65,20 +72,27 @@ const sources = [
   { filename: "练习册 & 附录.pdf", page: 3, score: 0.85 },
 ];
 
-async function simulateAnswer(cacheHit) {
-  const elements = new Map();
-  const getElementById = (id) => {
-    if (!elements.has(id)) elements.set(id, new Element());
-    return elements.get(id);
-  };
-  const sse = [
+const encodeSse = (frames) => frames
+  .map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+
+function citedFrames(cacheHit) {
+  return [
     ["meta", { session_id: "fixture", cache_hit: cacheHit }],
     ["plan", { source: cacheHit ? "cache" : "local" }],
     ["token", { content: "见讲义第八页。[" }],
     ["token", { content: "2] 第一处[1]，第二处[1]。[99] <b>原文</b>" }],
     ["sources", sources],
-    ["done", { cache_hit: cacheHit, latency_ms: 5 }],
-  ].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+    ["done", { qa_id: 17, cache_hit: cacheHit, latency_ms: 5 }],
+  ];
+}
+
+function makeChatFixture(...streams) {
+  const elements = new Map();
+  const getElementById = (id) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const messages = getElementById("messageList").children;
   let requestCount = 0;
   const context = vm.createContext({
     document: {
@@ -95,16 +109,26 @@ async function simulateAnswer(cacheHit) {
     TextDecoder,
     fetch: async (path) => {
       assert.equal(path, "/api/chat/stream");
-      requestCount += 1;
-      return new Response(sse);
+      assert.ok(requestCount < streams.length);
+      return new Response(encodeSse(streams[requestCount++]));
     },
   });
-  await vm.runInContext(app, context);
-  await vm.runInContext('state.currentCourseId = 1; sendQuestion("解释示例")', context);
-  await vm.runInContext('sendQuestion("再解释一次")', context);
-  assert.equal(requestCount, 2);
-  const answer = getElementById("messageList").children[1];
-  const second = getElementById("messageList").children[3];
+  vm.runInContext(app, context);
+  vm.runInContext("state.currentCourseId = 1", context);
+  return {
+    ask: (question) => vm.runInContext(`sendQuestion(${JSON.stringify(question)})`, context),
+    messages,
+    getElementById,
+    get requestCount() { return requestCount; },
+  };
+}
+
+async function simulateAnswer(cacheHit) {
+  const fixture = makeChatFixture(citedFrames(cacheHit), citedFrames(cacheHit));
+  await fixture.ask("解释示例");
+  await fixture.ask("再解释一次");
+  assert.equal(fixture.requestCount, 2);
+  const { messages: [, answer, , second], getElementById } = fixture;
   assert.equal(answer.querySelector(".message-bubble").textContent, "见讲义第八页。[2] 第一处[1]，第二处[1]。[99] <b>原文</b>");
   if (cacheHit) assert.match(getElementById("chatStatus").textContent, /命中缓存/);
   return { first: answer, second, chips: answer.querySelector(".source-list").children };
@@ -158,3 +182,47 @@ for (const cacheHit of [false, true]) {
     assert.equal(otherMarkers[0].focused, true);
   });
 }
+
+const partial = ["token", { content: "未完成的回答[1]" }];
+const failedDone = ["done", { qa_id: 18, latency_ms: 5, error: "生成失败，请稍后重试" }];
+for (const [label, frames] of [
+  ["error followed by late content, sources and done", [
+    partial, ["error", { message: "生成失败，请稍后重试" }],
+    ["token", { content: "不应出现的补写" }], ["sources", sources], failedDone,
+  ]],
+  ["done.error after sources were already shown", [partial, ["sources", sources], failedDone]],
+  ["stream closed without a completion event", [partial, ["sources", sources]]],
+]) {
+  test(label, async () => {
+    const f = makeChatFixture(frames, citedFrames(false));
+    await f.ask("解释第一题");
+    const failed = f.messages[1];
+    assert.equal(f.getElementById("chatStatus").textContent, "回答未完成");
+    assert.match(failed.querySelector(".message-bubble").textContent, /请稍后重试/);
+    assert.doesNotMatch(failed.querySelector(".message-bubble").textContent, /未完成的回答|不应出现/);
+    for (const selector of [".source-list", ".citation-return", ".message-citation", ".message-tools"]) {
+      assert.equal(failed.querySelector(selector), null, selector);
+    }
+    assert.equal(f.getElementById("sendBtn").disabled, false);
+    await f.ask("解释第二题");
+    assert.equal(f.requestCount, 2);
+    assert.match(f.getElementById("chatStatus").textContent, /^完成/);
+    assert.ok(f.messages[3].querySelector(".source-list"));
+    assert.ok(f.messages[3].querySelector(".message-tools"));
+    assert.match(failed.querySelector(".message-bubble").textContent, /请稍后重试/);
+  });
+}
+
+test("an evidence-based refusal is a complete response, not a stream error", async () => {
+  const refusal = "课程资料不足，无法确认。";
+  const f = makeChatFixture([
+    ["reflection", { sufficient: false, should_retry: false }],
+    ["token", { content: refusal }],
+    ["sources", []],
+    ["done", { qa_id: 19, latency_ms: 5, error: null }],
+  ]);
+  await f.ask("课程外的问题");
+  assert.equal(f.messages[1].querySelector(".message-bubble").textContent, refusal);
+  assert.equal(f.messages[1].querySelector(".source-list"), null);
+  assert.match(f.getElementById("chatStatus").textContent, /^完成/);
+});

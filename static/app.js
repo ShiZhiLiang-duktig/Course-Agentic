@@ -696,6 +696,17 @@ async function sendQuestion(questionOverride = null) {
   let answer = "";
   let sourceNav = null;
   let streamBuffer = "";
+  let terminal = false;
+
+  function failAnswer(message = "回答未能生成完整内容，请稍后重试。") {
+    if (terminal || state.streamController !== controller) return;
+    terminal = true;
+    // 失败后清掉可能已经渲染的来源，不能把半截内容当成可引用的回答。
+    renderSources(assistantMessage, []);
+    assistantMessage.bubble.textContent = message;
+    assistantMessage.wrapper.classList.remove("streaming");
+    $("chatStatus").textContent = "回答未完成";
+  }
 
   try {
     const response = await api("/api/chat/stream", {
@@ -725,15 +736,16 @@ async function sendQuestion(questionOverride = null) {
         streamBuffer = streamBuffer.slice(boundary + 2);
         if (block.trim()) {
           const payload = parseSseBlock(block);
-          if (payload) handleStreamEvent(payload, assistantMessage, question);
+          if (payload) handleStreamEvent(payload);
         }
         boundary = streamBuffer.indexOf("\n\n");
       }
     }
+    // 未收到成功或失败终止事件的断流也不是完整回答。
+    failAnswer();
   } catch (error) {
-    if (error.name === "AbortError") return;
-    if (!answer) assistantMessage.bubble.textContent = "暂时无法生成回答，请稍后重试。";
-    $("chatStatus").textContent = error.message;
+    if (error.name === "AbortError" || terminal || state.streamController !== controller) return;
+    failAnswer();
     showToast(error.message, "error");
   } finally {
     if (state.streamController !== controller) return;
@@ -750,6 +762,12 @@ async function sendQuestion(questionOverride = null) {
 
   /** 将一条已解析事件分发到对应界面更新逻辑。 */
   function handleStreamEvent({ event, data }) {
+    if (terminal || state.streamController !== controller) return;
+    if (event === "error" || (event === "done" && data.error)) {
+      const detail = event === "error" ? data.message : data.error;
+      failAnswer(typeof detail === "string" && detail.trim() ? detail : undefined);
+      return;
+    }
     // 过程事件说明智能体正在做什么，文本和来源事件组成最终回答。
     if (event === "meta") {
       state.sessionId = data.session_id || state.sessionId;
@@ -810,6 +828,7 @@ async function sendQuestion(questionOverride = null) {
       return;
     }
     if (event === "done") {
+      terminal = true;
       renderFeedback(assistantMessage, data.qa_id);
       assistantMessage.wrapper.classList.remove("streaming");
       const latency = Number(data.latency_ms || 0);
@@ -817,10 +836,6 @@ async function sendQuestion(questionOverride = null) {
       const retryLabel = retries ? ` · 重试 ${retries} 次` : "";
       $("chatStatus").textContent = `完成 · ${latency}ms${retryLabel}${data.cache_hit ? " · 命中缓存" : ""}`;
       return;
-    }
-    if (event === "error") {
-      assistantMessage.bubble.textContent = data.message || "回答生成失败，请稍后重试";
-      assistantMessage.wrapper.classList.remove("streaming");
     }
   }
 }
