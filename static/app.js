@@ -11,6 +11,8 @@ const state = {
   documents: [],
   selectedFile: null,
   pollingTimer: null,
+  documentLoadId: 0,
+  documentReindexing: new Set(),
   busy: false,
   streamController: null,
 };
@@ -274,6 +276,8 @@ async function selectCourse(courseId, closeSidebar = true) {
   // 切换课程会开始新的问答范围，并刷新对应资料。
   if (courseId === null || courseId === undefined) {
     state.currentCourseId = null;
+    clearDocumentPolling();
+    state.documentLoadId += 1;
     state.documents = [];
     $("currentCourseName").textContent = "选择一门课程";
     $("breadcrumbCourse").textContent = "未选择";
@@ -284,6 +288,10 @@ async function selectCourse(courseId, closeSidebar = true) {
   const course = state.courses.find((item) => Number(item.id) === Number(courseId));
   if (!course) return;
 
+  if (state.currentCourseId !== Number(course.id)) {
+    state.documents = [];
+    renderDocuments();
+  }
   state.currentCourseId = Number(course.id);
   state.sessionId = null;
   resetConversation();
@@ -307,13 +315,15 @@ async function loadDocuments() {
   if (!state.currentCourseId) return;
   clearDocumentPolling();
   const requestedCourseId = state.currentCourseId;
+  const loadId = ++state.documentLoadId;
+  const stillCurrent = () => state.currentCourseId === requestedCourseId && state.documentLoadId === loadId;
   $("docListStatus").textContent = "同步中";
 
   try {
     const response = await api(`/api/courses/${requestedCourseId}/documents`);
     if (!response.ok) throw await responseError(response, "资料加载失败");
     const documents = await response.json();
-    if (Number(requestedCourseId) !== Number(state.currentCourseId)) return;
+    if (!stillCurrent()) return;
     state.documents = documents;
     renderDocuments();
 
@@ -321,6 +331,7 @@ async function loadDocuments() {
       state.pollingTimer = window.setTimeout(loadDocuments, 3000);
     }
   } catch (error) {
+    if (!stillCurrent()) return;
     $("docListStatus").textContent = "";
     showToast(error.message, "error");
   }
@@ -345,15 +356,28 @@ function renderDocuments() {
     const item = document.createElement("article");
     item.className = "document-item";
     item.dataset.documentId = doc.id;
+    const failed = doc.status === "FAILED";
+    const submitting = state.documentReindexing.has(String(doc.id));
+    const inProgress = ["PENDING", "PROCESSING"].includes(doc.status);
+    const failureReason = !failed ? "" : /未能提交索引任务|消息队列不可用/.test(doc.error_msg || "")
+      ? "索引任务暂未成功提交。"
+      : /没有解析出可用文本/.test(doc.error_msg || "")
+        ? "未能提取文字，请检查原文是否包含可选中文本。"
+        : "未能完成索引，可以重新提交已保存的文件。";
     const actions = isTeacher()
       ? `<div class="document-actions">
-          <button class="icon-button" type="button" data-doc-action="reindex" title="重新索引" aria-label="重新索引">
+          ${failed ? "" : `<button class="icon-button" type="button" data-doc-action="reindex" title="重新索引"
+            aria-label="重新索引" ${inProgress || submitting ? "disabled" : ""}>
             <i data-lucide="refresh-cw"></i>
-          </button>
+          </button>`}
           <button class="icon-button" type="button" data-doc-action="delete" title="删除资料" aria-label="删除资料">
             <i data-lucide="trash-2"></i>
           </button>
         </div>`
+      : "";
+    const retry = failed && isTeacher()
+      ? `<button class="secondary-button document-retry" type="button" data-doc-action="reindex"
+          ${submitting ? "disabled" : ""}>${submitting ? "正在提交…" : "重新索引"}</button>`
       : "";
 
     item.innerHTML = `
@@ -365,9 +389,11 @@ function renderDocuments() {
           <span>${escapeHtml(formatDate(doc.created_at))}</span>
           <span>${Number(doc.chunk_count || 0)} 片段</span>
         </span>
+        ${failed ? `<span class="document-failure">${failureReason}</span>` : ""}
+        ${retry}
       </div>
       <div class="document-side">
-        <span class="status-badge ${status.className}" title="${escapeHtml(doc.error_msg || "")}">${escapeHtml(status.label)}</span>
+        <span class="status-badge ${status.className}">${escapeHtml(status.label)}</span>
         ${actions}
       </div>
     `;
@@ -410,15 +436,44 @@ async function changeDocument(documentId, action) {
     if (!confirmed) return;
   }
 
+  const reindexing = action === "reindex";
+  const courseId = state.currentCourseId;
+  const key = String(documentId);
+  if (reindexing) {
+    if (state.documentReindexing.has(key)) return;
+    state.documentReindexing.add(key);
+    renderDocuments();
+  }
   try {
-    const response = await api(`/api/documents/${documentId}${action === "reindex" ? "/reindex" : ""}`, {
+    const response = await api(`/api/documents/${documentId}${reindexing ? "/reindex" : ""}`, {
       method: action === "delete" ? "DELETE" : "POST",
     });
     if (!response.ok) throw await responseError(response, "操作失败");
-    showToast(action === "delete" ? "资料已删除" : "已重新提交索引");
-    await loadDocuments();
+    if (state.currentCourseId !== courseId) return;
+    if (reindexing) {
+      const doc = await response.json();
+      if (state.currentCourseId !== courseId) return;
+      state.documents = state.documents.map((row) => String(row.id) === key ? doc : row);
+      renderDocuments();
+      if (doc.status === "SUCCESS") showToast("资料索引已完成");
+      else if (doc.status === "FAILED") showToast("索引失败，请查看资料状态", "error");
+      else showToast("已提交重新索引，等待处理结果");
+    } else {
+      showToast("资料已删除");
+      await loadDocuments();
+    }
   } catch (error) {
-    showToast(error.message, "error");
+    if (state.currentCourseId === courseId) showToast(error.message, "error");
+  } finally {
+    if (reindexing) {
+      try {
+        // 成败都刷新：可能已经开始处理，也可能仍可重试。
+        if (state.currentCourseId === courseId) await loadDocuments();
+      } finally {
+        state.documentReindexing.delete(key);
+        if (state.currentCourseId === courseId) renderDocuments();
+      }
+    }
   }
 }
 

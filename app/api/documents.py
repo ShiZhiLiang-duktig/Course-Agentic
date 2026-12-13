@@ -123,15 +123,40 @@ async def reindex_document(
         raise HTTPException(status_code=404, detail="课程不存在")
     if user.role != "ADMIN" and course.owner_id != user.id:
         raise HTTPException(status_code=403, detail="只能重建自建课程的文档")
-    doc.status = "PENDING"
-    doc.retry_count = 0
-    doc.error_msg = None
+    if doc.status in {"PENDING", "PROCESSING"}:
+        raise HTTPException(status_code=409, detail="该文档已在索引队列中")
+
+    # 只有看到同一个文档状态的一个请求可以提交重建，防止双击或并发重试。
+    claimed = (
+        db.query(Document)
+        .filter(Document.id == document_id, Document.status == doc.status, Document.updated_at == doc.updated_at)
+        .update({"status": "PENDING", "retry_count": 0, "error_msg": None}, synchronize_session=False)
+    )
+    if not claimed:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="文档状态已变化，请刷新后重试")
+    db.refresh(doc)
+    claimed_at = doc.updated_at
     db.commit()
+
     try:
-        await mq_service.publish_document_task(doc.id)
+        await mq_service.publish_document_task(document_id)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="消息队列不可用") from exc
-    return doc
+        logger.exception("重新索引任务未获确认 document_id=%s", document_id)
+        detail = "未能提交索引任务，可以重新索引"
+        # 发布结果不明确时，不能覆盖已被 Worker 推进的状态。
+        marked = (
+            db.query(Document)
+            .filter(Document.id == document_id, Document.status == "PENDING", Document.updated_at == claimed_at)
+            .update({"status": "FAILED", "error_msg": detail}, synchronize_session=False)
+        )
+        db.commit()
+        if marked:
+            raise HTTPException(status_code=503, detail=detail) from exc
+    refreshed = db.get(Document, document_id, populate_existing=True)
+    if refreshed is None:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return refreshed
 
 
 @router.delete("/documents/{document_id}")

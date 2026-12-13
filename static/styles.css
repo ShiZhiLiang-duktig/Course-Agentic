@@ -1691,6 +1691,19 @@ svg {
   content: "·";
 }
 
+.document-failure {
+  color: var(--danger);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.document-retry {
+  justify-self: start;
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
 .document-side {
   display: flex;
   align-items: center;

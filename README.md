@@ -153,8 +153,8 @@ docker compose up -d
 # 单元测试：Agent 路由、工具契约、重试、SSE、切分与分批
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
 
-# 前端引用回归：用本地事件夹具验证实时回答和缓存回答（Node.js 20+）
-node --test tests/test_citation_ui.cjs
+# 前端回归：验证问答引用、失败重试和资料重建索引（Node.js 20+）
+node --test tests/test_citation_ui.cjs tests/test_documents_ui.cjs
 
 # 检索评测：Recall@K / MRR，并与字符 n-gram 基线对比
 .\.venv\Scripts\python.exe eval\golden_eval.py <你的文字版PDF路径>
