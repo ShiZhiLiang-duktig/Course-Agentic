@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const app = fs.readFileSync(path.join(__dirname, "../static/app.js"), "utf8");
+const app = fs.readFileSync(process.env.APP_JS || path.join(__dirname, "../static/app.js"), "utf8");
 
 class Element {
   constructor(tag = "") {
@@ -31,6 +31,9 @@ class Element {
   get textContent() {
     return (this.text || "") + this.children.map((child) => child.textContent).join("");
   }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  append(...children) { children.forEach((child) => this.appendChild(child)); }
   appendChild(child) {
     child.parent = this;
     this.children.push(child);
@@ -95,6 +98,8 @@ function makeChatFixture(...streams) {
   const messages = getElementById("messageList").children;
   let requestCount = 0;
   const requests = [];
+  const saved = new Map();
+  const toasts = [];
   const context = vm.createContext({
     document: {
       body: new Element(),
@@ -105,6 +110,12 @@ function makeChatFixture(...streams) {
       addEventListener() {},
     },
     sessionStorage: { getItem: () => null },
+    localStorage: {
+      getItem: (key) => saved.get(key) ?? null,
+      setItem: (key, value) => saved.set(key, value),
+      removeItem: (key) => saved.delete(key),
+    },
+    recordToast: (message, type) => toasts.push({ message, type }),
     window: { requestAnimationFrame: (callback) => callback() },
     AbortController,
     TextDecoder,
@@ -121,7 +132,8 @@ function makeChatFixture(...streams) {
     ask: (question) => vm.runInContext(`sendQuestion(${JSON.stringify(question)})`, context),
     messages,
     getElementById,
-    requests,
+    requests, saved, toasts,
+    run: (code) => vm.runInContext(code, context),
     get requestCount() { return requestCount; },
   };
 }
@@ -269,4 +281,48 @@ test("moving on to a new question closes the previous retry action", async () =>
   assert.equal(failed.querySelector(".message-retry"), null);
   assert.equal(f.messages.length, 4);
   assert.equal(f.requests[1].question, "新问题");
+});
+
+test("course notebook saves completed answers once and restores sources after reopening", async () => {
+  const f = makeChatFixture(citedFrames(true));
+  f.run('state.user={id:7}; showToast=recordToast;');
+  await f.ask("复习例题");
+  const save = f.messages[1].querySelector(".review-save");
+  assert.ok(save, "completed response offers a save action");
+  save.click();
+  save.click();
+  const [key, raw] = f.saved.entries().next().value;
+  assert.equal(JSON.parse(raw).length, 1);
+  assert.match(f.toasts.at(-1).message, /已在复习笔记本/);
+
+  const reopened = makeChatFixture();
+  reopened.saved.set(key, raw);
+  reopened.run('state.user={id:7}; openReviewNotebook();');
+  const status = reopened.getElementById("reviewStatus");
+  const list = reopened.getElementById("reviewList");
+  assert.match(status.textContent, /1 条/);
+  assert.match(list.textContent, /复习例题/);
+  assert.match(list.textContent, /\[2\] 课程讲义\.pdf · 第 8 页/);
+  assert.match(list.textContent, /<b>原文<\/b>/);
+  reopened.run('state.currentCourseId=2; openReviewNotebook();');
+  assert.match(status.textContent, /还没有笔记/);
+  reopened.run('state.currentCourseId=1; state.user={id:8}; openReviewNotebook();');
+  assert.equal(list.children.length, 0);
+  reopened.run('state.user={id:7}; openReviewNotebook();');
+  list.querySelector(".review-remove").click();
+  assert.match(status.textContent, /还没有笔记/);
+  assert.equal(reopened.saved.size, 0);
+});
+
+test("a failed answer cannot be saved and local storage errors are shown", async () => {
+  const f = makeChatFixture([partial, failedDone], citedFrames(false));
+  f.run('state.user={id:7}; showToast=recordToast;');
+  await f.ask("失败例题");
+  assert.equal(f.messages[1].querySelector(".review-save"), null);
+  await f.ask("再次提问");
+  f.run('localStorage.setItem=()=>{throw new Error("Quota");}');
+  f.messages[3].querySelector(".review-save").click();
+  assert.equal(f.toasts.at(-1).type, "error");
+  assert.match(f.toasts.at(-1).message, /无法.*保存笔记/);
+  assert.equal(f.saved.size, 0);
 });

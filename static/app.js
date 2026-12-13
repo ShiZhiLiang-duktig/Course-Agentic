@@ -171,6 +171,7 @@ function saveSession() {
 
 /** 中止活动流、清理本地状态并返回登录页面。 */
 function logout(showMessage = true) {
+  closeReviewNotebook();
   state.streamController?.abort();
   state.token = "";
   state.user = null;
@@ -273,6 +274,7 @@ function renderCourses() {
 
 /** 选择课程，重置问答范围并刷新资料。 */
 async function selectCourse(courseId, closeSidebar = true) {
+  closeReviewNotebook();
   // 切换课程会开始新的问答范围，并刷新对应资料。
   if (courseId === null || courseId === undefined) {
     state.currentCourseId = null;
@@ -692,6 +694,129 @@ function renderFeedback(message, qaId) {
   refreshIcons();
 }
 
+/** 本地复习笔记按登录账号和课程分开，不随会话重置。 */
+function reviewStorageKey() {
+  const account = state.user?.id;
+  const course = state.currentCourseId;
+  return account && course ? `yzh_review_v1:${account}:${course}` : null;
+}
+
+function readReviewNotes(key) {
+  const notes = JSON.parse(localStorage.getItem(key) ?? "[]");
+  if (!Array.isArray(notes) || !notes.every((note) =>
+    note && typeof note.id === "string" && typeof note.question === "string" &&
+    typeof note.answer === "string" && Array.isArray(note.sources) &&
+    note.sources.every((source) => source && typeof source.filename === "string")
+  )) throw new Error("Invalid review notebook");
+  return notes;
+}
+
+function saveReviewNote(key, note) {
+  if (!key || key !== reviewStorageKey()) return;
+  try {
+    const notes = readReviewNotes(key);
+    if (notes.some((entry) => entry.id === note.id)) {
+      showToast("这条回答已在复习笔记本");
+      return;
+    }
+    localStorage.setItem(key, JSON.stringify([note, ...notes]));
+    showToast("已收藏到当前课程的复习笔记本");
+  } catch {
+    showToast("无法在此浏览器保存笔记，请检查本地存储空间或权限", "error");
+  }
+}
+
+function renderReviewSave(message, key, qaId, question, answer, sources) {
+  if (!key || key !== reviewStorageKey() || !qaId || !answer.trim()) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ghost-button review-save";
+  button.textContent = "收藏回答";
+  const note = {
+    id: String(qaId), question, answer,
+    sources: sources.map((item) => ({
+      filename: typeof item?.filename === "string" ? item.filename : "课程资料",
+      page: Number.isInteger(item?.page) && item.page > 0 ? item.page : null,
+    })),
+  };
+  button.addEventListener("click", () => saveReviewNote(key, note));
+  message.content.appendChild(button);
+}
+
+function closeReviewNotebook() {
+  const dialog = $("reviewDialog");
+  if (dialog.open) dialog.close();
+  $("reviewList").replaceChildren();
+}
+
+function renderReviewNotebook(key) {
+  const list = $("reviewList");
+  list.replaceChildren();
+  const status = $("reviewStatus");
+  status.textContent = "";
+  try {
+    const notes = readReviewNotes(key);
+    if (!notes.length) {
+      status.textContent = "还没有笔记。在一条完整回答下点击「收藏回答」，就能在这里回看。";
+      return;
+    }
+    status.textContent = `${notes.length} 条笔记`;
+    for (const note of notes) {
+      const item = document.createElement("article");
+      item.className = "review-note";
+      const title = document.createElement("h3");
+      title.textContent = note.question;
+      const answer = document.createElement("p");
+      answer.className = "review-answer";
+      answer.textContent = note.answer;
+      item.append(title, answer);
+      if (note.sources.length) {
+        const refs = document.createElement("ol");
+        refs.className = "review-sources";
+        note.sources.forEach((source, index) => {
+          const ref = document.createElement("li");
+          const page = Number.isInteger(source.page) && source.page > 0 ? ` · 第 ${source.page} 页` : "";
+          ref.textContent = `[${index + 1}] ${source.filename}${page}`;
+          refs.appendChild(ref);
+        });
+        item.appendChild(refs);
+      }
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "ghost-button review-remove";
+      remove.textContent = "移除笔记";
+      remove.addEventListener("click", () => {
+        if (key !== reviewStorageKey()) return;
+        try {
+          const remaining = readReviewNotes(key).filter((entry) => entry.id !== note.id);
+          if (remaining.length) localStorage.setItem(key, JSON.stringify(remaining));
+          else localStorage.removeItem(key);
+          renderReviewNotebook(key);
+          $("closeReviewDialog").focus();
+        } catch {
+          status.textContent = "无法移除笔记，请检查浏览器的本地存储权限。";
+        }
+      });
+      item.appendChild(remove);
+      list.appendChild(item);
+    }
+  } catch {
+    status.textContent = "无法读取此浏览器中的笔记，请检查本地存储权限。";
+  }
+}
+
+function openReviewNotebook() {
+  const key = reviewStorageKey();
+  if (!key) {
+    showToast("请先选择一门课程");
+    return;
+  }
+  $("reviewCourseName").textContent = currentCourse()?.name || $("currentCourseName").textContent;
+  renderReviewNotebook(key);
+  const dialog = $("reviewDialog");
+  if (!dialog.open) dialog.showModal();
+}
+
 /** 将一条完整事件流块解析为事件名和结构化数据。 */
 function parseSseBlock(block) {
   // 事件块由事件名和数据行组成，以空行结束。
@@ -739,6 +864,7 @@ async function sendQuestion(questionOverride = null, retryMessage = null) {
   const question = String(questionOverride ?? $("question").value).trim();
   if (!question || !state.currentCourseId || state.busy) return;
 
+  const reviewKey = reviewStorageKey();
   state.busy = true;
   const controller = new AbortController();
   state.streamController = controller;
@@ -761,6 +887,7 @@ async function sendQuestion(questionOverride = null, retryMessage = null) {
   let retryButton = null;
   let answer = "";
   let sourceNav = null;
+  let reviewSources = [];
   let streamBuffer = "";
   let terminal = false;
 
@@ -897,6 +1024,7 @@ async function sendQuestion(questionOverride = null, retryMessage = null) {
       return;
     }
     if (event === "sources") {
+      reviewSources = Array.isArray(data) ? data : [];
       sourceNav = renderSources(assistantMessage, data);
       renderAnswerCitations(assistantMessage.bubble, answer, sourceNav);
       scrollConversation();
@@ -905,6 +1033,7 @@ async function sendQuestion(questionOverride = null, retryMessage = null) {
     if (event === "done") {
       terminal = true;
       renderFeedback(assistantMessage, data.qa_id);
+      renderReviewSave(assistantMessage, reviewKey, data.qa_id, question, answer, reviewSources);
       assistantMessage.wrapper.classList.remove("streaming");
       const latency = Number(data.latency_ms || 0);
       const retries = Number(data.retry_count || 0);
@@ -957,6 +1086,9 @@ async function createCourse(event) {
 
 /** 绑定登录、导航、上传和问答所需的页面事件。 */
 function bindEvents() {
+  $("reviewNotebookBtn").addEventListener("click", openReviewNotebook);
+  $("closeReviewDialog").addEventListener("click", closeReviewNotebook);
+  $("reviewDialog").addEventListener("close", () => $("reviewList").replaceChildren());
   $("loginForm").addEventListener("submit", login);
   $("togglePassword").addEventListener("click", () => {
     const password = $("password");

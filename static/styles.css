@@ -2184,3 +2184,14 @@ svg {
     transition-duration: 0.01ms !important;
   }
 }
+
+
+.review-entry { margin-top: 8px; }
+.review-dialog { width: min(92vw, 640px); }
+.review-dialog .modal-card { gap: 12px; max-height: 80vh; overflow-y: auto; }
+.review-local-note, #reviewStatus { margin: 0; color: var(--text-soft); font-size: 12px; }
+.review-note { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.review-note h3 { margin: 0 0 8px; font-size: 15px; }
+.review-answer { margin: 0 0 8px; white-space: pre-wrap; }
+.review-sources { margin: 0 0 10px; padding: 0; list-style: none; font-size: 12px; }
+.review-save { margin-top: 8px; }

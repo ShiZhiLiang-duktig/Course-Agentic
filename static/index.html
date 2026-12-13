@@ -215,6 +215,11 @@
                 <i data-lucide="arrow-up"></i>
               </button>
             </div>
+            <div class="review-entry">
+              <button class="ghost-button" id="reviewNotebookBtn" type="button">
+                <i data-lucide="notebook-pen"></i><span>复习笔记本</span>
+              </button>
+            </div>
             <div class="composer-meta">
               <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
               <span class="chat-status" id="chatStatus"></span>
@@ -320,6 +325,21 @@
         </button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="modal review-dialog" id="reviewDialog" aria-labelledby="reviewDialogTitle">
+    <div class="modal-card">
+      <div class="modal-heading">
+        <div>
+          <p class="eyebrow" id="reviewCourseName"></p>
+          <h2 id="reviewDialogTitle">课程复习笔记本</h2>
+        </div>
+        <button class="ghost-button" type="button" id="closeReviewDialog">关闭</button>
+      </div>
+      <p class="review-local-note">仅保存在此浏览器，按账号和课程区分，不会跨设备同步。共用设备请谨慎收藏。</p>
+      <p id="reviewStatus" role="status"></p>
+      <div id="reviewList"></div>
+    </div>
   </dialog>
 
   <script src="/static/vendor/lucide.min.js" defer></script>
