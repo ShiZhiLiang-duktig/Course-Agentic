@@ -326,3 +326,63 @@ test("a failed answer cannot be saved and local storage errors are shown", async
   assert.match(f.toasts.at(-1).message, /无法.*保存笔记/);
   assert.equal(f.saved.size, 0);
 });
+
+test("closed-book practice hides reference until reveal, preserves cited pages, and repeats only missed cards", () => {
+  const f = makeChatFixture();
+  f.run('state.user={id:7};');
+  const key = "yzh_review_v1:7:1";
+  const raw = JSON.stringify([
+    { id: "1", question: "什么是缓存？", answer: "缓存的参考答案", sources: [{ filename: "示例.pdf", page: 8 }] },
+    { id: "2", question: "什么是索引？", answer: "索引的参考答案", sources: [{ filename: "讲义.pdf", page: 12 }] },
+    { id: "3", question: "无来源笔记", answer: "未附来源", sources: [] },
+  ]);
+  f.saved.set(key, raw);
+  f.run("openReviewNotebook();");
+  const list = f.getElementById("reviewList");
+  const status = f.getElementById("reviewStatus");
+  list.querySelector(".review-practice-start").click();
+  assert.match(status.textContent, /1 \/ 2/);
+  assert.match(list.textContent, /什么是缓存/);
+  assert.doesNotMatch(list.textContent, /缓存的参考答案|示例\.pdf|记住了/);
+  const reveal = list.querySelector(".review-practice-reveal");
+  reveal.click();
+  assert.match(list.textContent, /\[1\] 示例\.pdf · 第 8 页/);
+  list.querySelector(".review-practice-miss").click();
+  reveal.click(); // stale button cannot reveal another card
+  assert.match(status.textContent, /2 \/ 2/);
+  assert.doesNotMatch(list.textContent, /索引的参考答案/);
+  list.querySelector(".review-practice-reveal").click();
+  assert.match(list.textContent, /讲义\.pdf · 第 12 页/);
+  list.querySelector(".review-practice-remember").click();
+  assert.match(list.textContent, /记住 1 题，待复习 1 题/);
+  list.querySelector(".review-practice-repeat").click();
+  assert.match(status.textContent, /1 \/ 1/);
+  assert.match(list.textContent, /什么是缓存/);
+  assert.doesNotMatch(list.textContent, /缓存的参考答案|什么是索引/);
+  assert.equal(f.requestCount, 0);
+  assert.equal(f.saved.get(key), raw);
+});
+
+test("closed-book practice does not carry cards across courses or accounts; empty or unreadable data cannot start", () => {
+  const f = makeChatFixture();
+  f.run('state.user={id:7};');
+  const key = "yzh_review_v1:7:1";
+  f.saved.set(key, JSON.stringify([
+    { id: "1", question: "第一个账号的题目", answer: "答案", sources: [{filename:"讲义.pdf",page:8}] },
+  ]));
+  f.run("openReviewNotebook();");
+  const list = f.getElementById("reviewList");
+  const status = f.getElementById("reviewStatus");
+  list.querySelector(".review-practice-start").click();
+  const stale = list.querySelector(".review-practice-reveal");
+  f.run("closeReviewNotebook(); state.currentCourseId=2; openReviewNotebook();");
+  stale.click();
+  assert.equal(list.querySelector(".review-practice-start"), null);
+  assert.match(status.textContent, /还没有笔记/);
+  f.run("closeReviewNotebook(); state.currentCourseId=1; state.user={id:8}; openReviewNotebook();");
+  assert.doesNotMatch(list.textContent, /第一个账号/);
+  f.saved.set("yzh_review_v1:8:1", "invalid");
+  f.run("openReviewNotebook();");
+  assert.match(status.textContent, /无法读取/);
+  assert.equal(list.querySelector(".review-practice-start"), null);
+});

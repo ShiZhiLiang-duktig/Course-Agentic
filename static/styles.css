@@ -2195,3 +2195,6 @@ svg {
 .review-answer { margin: 0 0 8px; white-space: pre-wrap; }
 .review-sources { margin: 0 0 10px; padding: 0; list-style: none; font-size: 12px; }
 .review-save { margin-top: 8px; }
+
+.review-practice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.review-practice-start { margin: 8px 0 12px; }

@@ -743,13 +743,111 @@ function renderReviewSave(message, key, qaId, question, answer, sources) {
   message.content.appendChild(button);
 }
 
+let reviewPractice = null;
+
 function closeReviewNotebook() {
+  reviewPractice = null;
   const dialog = $("reviewDialog");
   if (dialog.open) dialog.close();
   $("reviewList").replaceChildren();
 }
 
+function renderReviewSources(sources) {
+  const refs = document.createElement("ol");
+  refs.className = "review-sources";
+  sources.forEach((source, index) => {
+    const ref = document.createElement("li");
+    const page = Number.isInteger(source.page) && source.page > 0 ? " · 第 " + source.page + " 页" : "";
+    ref.textContent = "[" + (index + 1) + "] " + source.filename + page;
+    refs.appendChild(ref);
+  });
+  return refs;
+}
+
+function reviewAction(label, className, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ghost-button " + className;
+  button.textContent = label;
+  button.addEventListener("click", action);
+  return button;
+}
+
+function startReviewPractice(key, cards) {
+  if (!cards.length || key !== reviewStorageKey() || !$("reviewDialog").open) return;
+  reviewPractice = { key, cards, index: 0, missed: [], revealed: false };
+  renderReviewPractice(reviewPractice);
+}
+
+function renderReviewPractice(session) {
+  const revision = (session.revision ?? 0) + 1;
+  session.revision = revision;
+  const list = $("reviewList");
+  const status = $("reviewStatus");
+  list.replaceChildren();
+  const heading = document.createElement("h3");
+  heading.tabIndex = -1;
+  const actions = document.createElement("div");
+  actions.className = "review-practice-actions";
+  const addAction = (label, className, callback) => {
+    const button = reviewAction(label, className, () => {
+      if (reviewPractice !== session || session.key !== reviewStorageKey() || !$("reviewDialog").open ||
+          session.revision !== revision) return;
+      callback();
+    });
+    actions.appendChild(button);
+    return button;
+  };
+  const card = document.createElement("article");
+  card.className = "review-note";
+  card.appendChild(heading);
+  const note = session.cards[session.index];
+  let focusTarget = heading;
+  if (!note) {
+    status.textContent = "本轮自测结束";
+    heading.textContent = "记住 " + (session.cards.length - session.missed.length) + " 题，待复习 " + session.missed.length + " 题";
+    const notice = document.createElement("p");
+    notice.textContent = "结果来自你的自评，仅保留在本轮。";
+    card.appendChild(notice);
+    if (session.missed.length) addAction("只重练待复习题", "review-practice-repeat",
+      () => startReviewPractice(session.key, session.missed));
+  } else {
+    status.textContent = "闭卷自测：第 " + (session.index + 1) + " / " + session.cards.length + " 题";
+    heading.textContent = note.question;
+    if (!session.revealed) {
+      addAction("查看参考答案", "review-practice-reveal", () => {
+        session.revealed = true;
+        renderReviewPractice(session);
+      });
+    } else {
+      const label = document.createElement("h4");
+      label.textContent = "已收藏的参考答案与来源";
+      label.tabIndex = -1;
+      focusTarget = label;
+      const answer = document.createElement("p");
+      answer.className = "review-answer";
+      answer.textContent = note.answer;
+      card.append(label, answer, renderReviewSources(note.sources));
+      const advance = (missed) => {
+        if (missed) session.missed.push(note);
+        session.index += 1;
+        session.revealed = false;
+        renderReviewPractice(session);
+      };
+      addAction("记住了", "review-practice-remember", () => advance(false));
+      addAction("待复习", "review-practice-miss", () => advance(true));
+    }
+  }
+  addAction("返回笔记本", "review-practice-back", () => {
+    renderReviewNotebook(session.key);
+    (list.querySelector(".review-practice-start") || $("closeReviewDialog")).focus();
+  });
+  list.append(card, actions);
+  focusTarget.focus();
+}
+
 function renderReviewNotebook(key) {
+  reviewPractice = null;
   const list = $("reviewList");
   list.replaceChildren();
   const status = $("reviewStatus");
@@ -761,6 +859,18 @@ function renderReviewNotebook(key) {
       return;
     }
     status.textContent = `${notes.length} 条笔记`;
+    const eligible = notes.filter((note) => note.question.trim() && note.answer.trim() &&
+      note.sources.some((source) => source.filename.trim()));
+    const practiceInfo = document.createElement("p");
+    practiceInfo.className = "review-local-note";
+    practiceInfo.textContent = eligible.length
+      ? "可用带来源的笔记闭卷自测。参考答案和来源是收藏时的快照，不会重新生成。"
+      : "还没有带来源的笔记可用于闭卷自测。";
+    list.appendChild(practiceInfo);
+    if (eligible.length) {
+      list.appendChild(reviewAction("开始闭卷自测", "review-practice-start",
+        () => startReviewPractice(key, eligible)));
+    }
     for (const note of notes) {
       const item = document.createElement("article");
       item.className = "review-note";
@@ -770,17 +880,7 @@ function renderReviewNotebook(key) {
       answer.className = "review-answer";
       answer.textContent = note.answer;
       item.append(title, answer);
-      if (note.sources.length) {
-        const refs = document.createElement("ol");
-        refs.className = "review-sources";
-        note.sources.forEach((source, index) => {
-          const ref = document.createElement("li");
-          const page = Number.isInteger(source.page) && source.page > 0 ? ` · 第 ${source.page} 页` : "";
-          ref.textContent = `[${index + 1}] ${source.filename}${page}`;
-          refs.appendChild(ref);
-        });
-        item.appendChild(refs);
-      }
+      if (note.sources.length) item.appendChild(renderReviewSources(note.sources));
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "ghost-button review-remove";
@@ -1088,6 +1188,9 @@ async function createCourse(event) {
 function bindEvents() {
   $("reviewNotebookBtn").addEventListener("click", openReviewNotebook);
   $("closeReviewDialog").addEventListener("click", closeReviewNotebook);
+  $("reviewDialog").addEventListener("close", () => {
+    if (!$("reviewDialog").open) closeReviewNotebook();
+  });
   $("reviewDialog").addEventListener("close", () => $("reviewList").replaceChildren());
   $("loginForm").addEventListener("submit", login);
   $("togglePassword").addEventListener("click", () => {
