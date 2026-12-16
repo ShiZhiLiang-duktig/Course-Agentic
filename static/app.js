@@ -773,9 +773,24 @@ function reviewAction(label, className, action) {
   return button;
 }
 
-function startReviewPractice(key, cards) {
+function saveReviewPending(key, id, pending) {
+  try {
+    const notes = readReviewNotes(key);
+    const note = notes.find(item => item.id === id);
+    if (!note) return true; // Removed notes must never reappear.
+    if ((note.pending === true) === pending) return true;
+    if (pending) note.pending = true;
+    else delete note.pending;
+    localStorage.setItem(key, JSON.stringify(notes));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function startReviewPractice(key, cards, storageFailed = false) {
   if (!cards.length || key !== reviewStorageKey() || !$("reviewDialog").open) return;
-  reviewPractice = { key, cards, index: 0, missed: [], revealed: false };
+  reviewPractice = { key, cards, index: 0, missed: [], revealed: false, storageFailed };
   renderReviewPractice(reviewPractice);
 }
 
@@ -807,10 +822,10 @@ function renderReviewPractice(session) {
     status.textContent = "本轮自测结束";
     heading.textContent = "记住 " + (session.cards.length - session.missed.length) + " 题，待复习 " + session.missed.length + " 题";
     const notice = document.createElement("p");
-    notice.textContent = "结果来自你的自评，仅保留在本轮。";
+    notice.textContent = "结果来自你的自评。标为待复习的题可下次继续练。";
     card.appendChild(notice);
     if (session.missed.length) addAction("只重练待复习题", "review-practice-repeat",
-      () => startReviewPractice(session.key, session.missed));
+      () => startReviewPractice(session.key, session.missed, session.storageFailed));
   } else {
     status.textContent = "闭卷自测：第 " + (session.index + 1) + " / " + session.cards.length + " 题";
     heading.textContent = note.question;
@@ -829,6 +844,7 @@ function renderReviewPractice(session) {
       answer.textContent = note.answer;
       card.append(label, answer, renderReviewSources(note.sources));
       const advance = (missed) => {
+        if (!saveReviewPending(session.key, note.id, missed)) session.storageFailed = true;
         if (missed) session.missed.push(note);
         session.index += 1;
         session.revealed = false;
@@ -840,8 +856,15 @@ function renderReviewPractice(session) {
   }
   addAction("返回笔记本", "review-practice-back", () => {
     renderReviewNotebook(session.key);
+    if (session.storageFailed) showToast("部分待复习标记没能保存，笔记本只显示已保存的状态。", "error");
     (list.querySelector(".review-practice-start") || $("closeReviewDialog")).focus();
   });
+  if (session.storageFailed) {
+    const warning = document.createElement("p");
+    warning.setAttribute("role", "alert");
+    warning.textContent = "部分待复习标记没能保存到浏览器；本轮仍可继续。";
+    card.appendChild(warning);
+  }
   list.append(card, actions);
   focusTarget.focus();
 }
@@ -870,6 +893,17 @@ function renderReviewNotebook(key) {
     if (eligible.length) {
       list.appendChild(reviewAction("开始闭卷自测", "review-practice-start",
         () => startReviewPractice(key, eligible)));
+    }
+    if (eligible.length) {
+      const pending = eligible.filter(note => note.pending === true);
+      const pendingInfo = document.createElement("p");
+      pendingInfo.className = "review-local-note";
+      pendingInfo.textContent = pending.length
+        ? "待复习题仅保存在当前浏览器。重练时标记「记住了」即可移出。"
+        : "暂无待复习题。自测时可把想再练的题标为「待复习」。";
+      list.appendChild(pendingInfo);
+      if (pending.length) list.appendChild(reviewAction("练习待复习题（" + pending.length + "）",
+        "review-practice-start review-practice-pending", () => startReviewPractice(key, pending)));
     }
     for (const note of notes) {
       const item = document.createElement("article");

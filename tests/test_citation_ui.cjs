@@ -360,7 +360,7 @@ test("closed-book practice hides reference until reveal, preserves cited pages, 
   assert.match(list.textContent, /什么是缓存/);
   assert.doesNotMatch(list.textContent, /缓存的参考答案|什么是索引/);
   assert.equal(f.requestCount, 0);
-  assert.equal(f.saved.get(key), raw);
+  assert.equal(JSON.parse(f.saved.get(key))[0].pending, true);
 });
 
 test("closed-book practice does not carry cards across courses or accounts; empty or unreadable data cannot start", () => {
@@ -385,4 +385,54 @@ test("closed-book practice does not carry cards across courses or accounts; empt
   f.run("openReviewNotebook();");
   assert.match(status.textContent, /无法读取/);
   assert.equal(list.querySelector(".review-practice-start"), null);
+});
+
+test("pending practice survives reload, is isolated, and remembered or deleted cards leave the queue", () => {
+  const key = "yzh_review_v1:7:1";
+  const first = {id:"1",question:"题目一",answer:"答案一",sources:[{filename:"讲义.pdf",page:8}]};
+  const second = {...first,id:"2",question:"题目二"};
+  const a = makeChatFixture();
+  a.saved.set(key, JSON.stringify([first,second]));
+  a.run("state.user={id:7}; openReviewNotebook();");
+  const list = a.getElementById("reviewList");
+  for (const action of ["start","reveal","miss"]) list.querySelector(".review-practice-"+action).click();
+  a.run("closeReviewNotebook();");
+  const b = makeChatFixture();
+  b.saved.set(key,a.saved.get(key));
+  b.run("state.user={id:8}; openReviewNotebook();");
+  const restored = b.getElementById("reviewList");
+  assert.equal(restored.querySelector(".review-practice-pending"),null);
+  b.run("state.user={id:7}; state.currentCourseId=2; openReviewNotebook();");
+  assert.equal(restored.querySelector(".review-practice-pending"),null);
+  b.run("state.currentCourseId=1; openReviewNotebook();");
+  const pending = restored.querySelector(".review-practice-pending");
+  assert.match(pending.textContent,/（1）/);
+  pending.click();
+  assert.match(restored.textContent,/题目一/);
+  assert.doesNotMatch(restored.textContent,/题目二|答案一/);
+  restored.querySelector(".review-practice-reveal").click();
+  assert.match(restored.textContent,/第 8 页/);
+  restored.querySelector(".review-practice-remember").click();
+  restored.querySelector(".review-practice-back").click();
+  assert.equal(restored.querySelector(".review-practice-pending"),null);
+  b.saved.set(key,JSON.stringify([{...first,pending:true},second]));
+  b.run("openReviewNotebook();");
+  restored.querySelector(".review-remove").click();
+  assert.equal(restored.querySelector(".review-practice-pending"),null);
+  assert.deepEqual(JSON.parse(b.saved.get(key)),[second]);
+});
+
+test("pending queue write failure does not lose immediate practice or claim persistence", () => {
+  const a=makeChatFixture();
+  const key="yzh_review_v1:7:1";
+  a.saved.set(key,JSON.stringify([{id:"1",question:"题目",answer:"答案",sources:[{filename:"示例.pdf"}]}]));
+  a.run('state.user={id:7}; showToast=recordToast; localStorage.setItem=()=>{throw Error("quota");}; openReviewNotebook();');
+  const list=a.getElementById("reviewList");
+  for(const action of ["start","reveal","miss"]) list.querySelector(".review-practice-"+action).click();
+  assert.match(list.textContent,/没能保存/);
+  assert.ok(list.querySelector(".review-practice-repeat"));
+  assert.equal(JSON.parse(a.saved.get(key))[0].pending,undefined);
+  list.querySelector(".review-practice-back").click();
+  assert.equal(list.querySelector(".review-practice-pending"),null);
+  assert.match(a.toasts.at(-1).message,/没能保存/);
 });
