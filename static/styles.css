@@ -2197,4 +2197,4 @@ svg {
 .review-save { margin-top: 8px; }
 
 .review-practice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.review-practice-start { margin: 8px 0 12px; }
+.review-practice-start, .review-pending-actions { margin: 8px 0 12px; }

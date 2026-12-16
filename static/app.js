@@ -869,6 +869,64 @@ function renderReviewPractice(session) {
   focusTarget.focus();
 }
 
+function reviewPracticeCards(notes) {
+  return notes.filter(note => note.question.trim() && note.answer.trim() &&
+    note.sources.some(source => source.filename.trim()));
+}
+
+function downloadPendingReview(key) {
+  if (key !== reviewStorageKey() || !$("reviewDialog").open) return;
+  let cards;
+  try {
+    cards = reviewPracticeCards(readReviewNotes(key)).filter(note => note.pending === true);
+  } catch {
+    $("reviewStatus").textContent = "无法读取待复习题，未生成文件。";
+    return;
+  }
+  if (!cards.length) {
+    renderReviewNotebook(key);
+    $("reviewStatus").textContent = "暂无待复习题，未生成文件。";
+    return;
+  }
+
+  const numbered = (note, index, field) => (index + 1) + ". " + note[field];
+  const lines = [
+    (currentCourse()?.name || $("currentCourseName").textContent) + " · 待复习题（" + cards.length + "）",
+    "先做题，再对照文末的参考答案。答案与来源为收藏时的快照。",
+    "",
+    "【题目】",
+    cards.map((note, index) => numbered(note, index, "question")).join("\n\n"),
+    "",
+    "【参考答案与来源】",
+    cards.map((note, index) => [
+      numbered(note, index, "answer"),
+      ...note.sources.map((source, ref) => {
+        const page = Number.isInteger(source.page) && source.page > 0 ? " · 第 " + source.page + " 页" : " · 无页码";
+        return "[" + (ref + 1) + "] " + source.filename + page;
+      }),
+    ].join("\n")).join("\n\n"),
+  ];
+  let anchor;
+  let url;
+  try {
+    anchor = document.createElement("a");
+    if (!("download" in anchor) || typeof URL.createObjectURL !== "function" ||
+        typeof URL.revokeObjectURL !== "function") throw new Error("Download unavailable");
+    url = URL.createObjectURL(new Blob(["\uFEFF", lines.join("\n") + "\n"], { type: "text/plain;charset=utf-8" }));
+    anchor.href = url;
+    anchor.download = "待复习题.txt";
+    anchor.hidden = true;
+    document.body.appendChild(anchor);
+    anchor.click();
+    $("reviewStatus").textContent = "已请求下载 " + cards.length + " 道待复习题，请查看浏览器下载记录。";
+  } catch {
+    $("reviewStatus").textContent = "无法开始下载，请检查浏览器下载设置后重试。";
+  } finally {
+    anchor?.remove();
+    if (url) setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
+}
+
 function renderReviewNotebook(key) {
   reviewPractice = null;
   const list = $("reviewList");
@@ -882,8 +940,7 @@ function renderReviewNotebook(key) {
       return;
     }
     status.textContent = `${notes.length} 条笔记`;
-    const eligible = notes.filter((note) => note.question.trim() && note.answer.trim() &&
-      note.sources.some((source) => source.filename.trim()));
+    const eligible = reviewPracticeCards(notes);
     const practiceInfo = document.createElement("p");
     practiceInfo.className = "review-local-note";
     practiceInfo.textContent = eligible.length
@@ -902,8 +959,17 @@ function renderReviewNotebook(key) {
         ? "待复习题仅保存在当前浏览器。重练时标记「记住了」即可移出。"
         : "暂无待复习题。自测时可把想再练的题标为「待复习」。";
       list.appendChild(pendingInfo);
-      if (pending.length) list.appendChild(reviewAction("练习待复习题（" + pending.length + "）",
-        "review-practice-start review-practice-pending", () => startReviewPractice(key, pending)));
+      if (pending.length) {
+        const actions = document.createElement("div");
+        actions.className = "review-practice-actions review-pending-actions";
+        actions.append(
+          reviewAction("练习待复习题（" + pending.length + "）", "review-practice-pending",
+            () => startReviewPractice(key, pending)),
+          reviewAction("下载待复习题（TXT）", "review-download-pending",
+            () => downloadPendingReview(key)),
+        );
+        list.appendChild(actions);
+      }
     }
     for (const note of notes) {
       const item = document.createElement("article");

@@ -436,3 +436,86 @@ test("pending queue write failure does not lose immediate practice or claim pers
   assert.equal(list.querySelector(".review-practice-pending"),null);
   assert.match(a.toasts.at(-1).message,/没能保存/);
 });
+
+function pendingDownloadFixture() {
+  const f = makeChatFixture();
+  const key = "yzh_review_v1:7:1";
+  const cards = [
+    { id: "1", pending: true, question: "缓存题", answer: "缓存答案 [1] <原文>", sources: [{ filename: "讲义.pdf", page: 8 }] },
+    { id: "2", pending: true, question: "索引题", answer: "索引答案", sources: [{ filename: "概念.md", page: null }] },
+    { id: "3", question: "不在清单的题", answer: "无关答案", sources: [{ filename: "其他.pdf", page: 2 }] },
+  ];
+  f.saved.set(key, JSON.stringify(cards));
+  f.run(`state.user={id:7}; state.courses=[{id:1,name:"数据库课"}];
+    const downloads=[], revoked=[], timers=[];
+    globalThis.Blob = class { constructor(parts, options) { Object.assign(this, {parts, options}); } };
+    globalThis.URL = {
+      createObjectURL(blob) { downloads.push({blob}); return "blob:test"; },
+      revokeObjectURL(url) { revoked.push(url); }
+    };
+    globalThis.setTimeout = callback => timers.push(callback);
+    const create = document.createElement;
+    document.createElement = tag => {
+      const element = create(tag);
+      if (tag === "a") {
+        element.download = "";
+        element.click = () => Object.assign(downloads.at(-1), {file:element.download, href:element.href});
+      }
+      return element;
+    };
+    openReviewNotebook();`);
+  return { f, key, cards, button: f.getElementById("reviewList").querySelector(".review-download-pending"),
+    status: f.getElementById("reviewStatus") };
+}
+
+test("offline review contains only pending questions followed by their saved answers and citations", () => {
+  const {f, key, cards, button, status} = pendingDownloadFixture();
+  button.click();
+  const {blob, file, href} = f.run("downloads[0]");
+  const sheet = blob.parts.join("");
+  assert.equal(sheet.charCodeAt(0), 0xFEFF);
+  assert.equal(blob.options.type, "text/plain;charset=utf-8");
+  assert.equal(file, "待复习题.txt");
+  assert.equal(href, "blob:test");
+  assert.match(sheet, /数据库课 · 待复习题（2）/);
+  assert.match(sheet, /【题目】\n1\. 缓存题\n\n2\. 索引题\n\n【参考答案与来源】/);
+  assert.match(sheet, /1\. 缓存答案 \[1\] <原文>\n\[1\] 讲义\.pdf · 第 8 页/);
+  assert.match(sheet, /概念\.md · 无页码/);
+  assert.doesNotMatch(sheet, /不在清单|无关答案|其他\.pdf/);
+  assert.equal(f.saved.get(key), JSON.stringify(cards));
+  assert.equal(f.requestCount, 0);
+  assert.match(status.textContent, /已请求下载 2 道/);
+  assert.equal(f.run("document.body.children.length"), 0);
+  assert.equal(f.run("revoked.length"), 0);
+  assert.equal(f.run("timers[0](); revoked[0]"), "blob:test");
+});
+
+test("offline download ignores stale account, course or closed dialog and rechecks the current pending list", () => {
+  const {f, key, cards, button, status} = pendingDownloadFixture();
+  f.run("state.user={id:8};");
+  button.click();
+  f.run("state.user={id:7}; state.currentCourseId=2;");
+  button.click();
+  f.run("state.currentCourseId=1; closeReviewNotebook();");
+  button.click();
+  assert.equal(f.run("downloads.length"), 0);
+  f.run("openReviewNotebook();");
+  f.saved.set(key, JSON.stringify(cards.map(note => ({...note, pending:false}))));
+  f.getElementById("reviewList").querySelector(".review-download-pending").click();
+  assert.match(status.textContent, /暂无待复习题/);
+  assert.equal(f.run("downloads.length"), 0);
+  assert.equal(f.getElementById("reviewList").querySelector(".review-download-pending"), null);
+});
+
+test("offline download reports storage and browser failures without claiming success", () => {
+  const {f, key, cards, button, status} = pendingDownloadFixture();
+  f.saved.set(key, "invalid");
+  button.click();
+  assert.match(status.textContent, /无法读取待复习题/);
+  f.saved.set(key, JSON.stringify(cards));
+  f.run('URL.createObjectURL = () => { throw Error("blocked"); };');
+  button.click();
+  assert.match(status.textContent, /无法开始下载/);
+  assert.equal(f.run("downloads.length"), 0);
+  assert.equal(f.run("document.body.children.length"), 0);
+});
