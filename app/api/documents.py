@@ -7,7 +7,7 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user, require_teacher
 from app.db.models import Course, Document, User
@@ -102,6 +102,7 @@ def list_documents(
     # 当前接口校验登录状态，但尚未强制校验课程成员关系。
     return (
         db.query(Document)
+        .options(selectinload(Document.pdf_coverage_record))
         .filter(Document.course_id == course_id)
         .order_by(Document.id.desc())
         .all()

@@ -1691,6 +1691,14 @@ svg {
   content: "·";
 }
 
+.document-coverage {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-soft);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .document-failure {
   color: var(--danger);
   font-size: 11px;

@@ -106,3 +106,27 @@ test("reindex finishing after a course switch cannot replace the current rows", 
   assert.doesNotMatch(f.row(), /讲义\.pdf/);
   assert.equal(f.notifications.length, 0);
 });
+
+test("teacher sees PDF coverage, skipped original page ranges, and a replacement hint", async () => {
+  let current = { ...doc("SUCCESS"), pdf_coverage: {total_pages:7, indexed_pages:3, skipped_ranges:[[2,2],[4,6]]} };
+  const f = fixture(async () => Response.json([current]));
+  await f.run("loadDocuments()");
+  assert.match(f.row(), /3\/7 页已索引；第 2、4–6 页未提取到可索引文本/);
+  assert.match(f.row(), /请上传可选中文字的 PDF/);
+  current = {...current, pdf_coverage: {total_pages:3,indexed_pages:3,skipped_ranges:[]}};
+  await f.run("loadDocuments()");
+  assert.match(f.row(), /3\/3 页已索引/);
+  assert.doesNotMatch(f.row(), /请上传可选中文字/);
+  current = {...current, pdf_coverage: null};
+  await f.run("loadDocuments()");
+  assert.match(f.row(), /页码覆盖未知/);
+  current = {...current, status:"PROCESSING"};
+  await f.run("loadDocuments()");
+  assert.doesNotMatch(f.row(), /页码覆盖未知|页已索引/);
+  current = {...current, file_type:"md", status:"SUCCESS"};
+  await f.run("loadDocuments()");
+  assert.doesNotMatch(f.row(), /页码覆盖未知|页已索引/);
+  current = doc("SUCCESS");
+  await f.run('state.user={role:"STUDENT"}; loadDocuments()');
+  assert.doesNotMatch(f.row(), /页码覆盖未知|页已索引/);
+});

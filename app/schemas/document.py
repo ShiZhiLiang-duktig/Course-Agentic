@@ -20,6 +20,15 @@ class CourseOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PdfCoverageOut(BaseModel):
+    """PDF 原始页码的索引覆盖，区间为两端包含。"""
+    total_pages: int
+    indexed_pages: int
+    skipped_ranges: list[tuple[int, int]]
+
+    model_config = {"from_attributes": True}
+
+
 class DocumentOut(BaseModel):
     """前端轮询和资料面板使用的公开文档状态。"""
     id: int
@@ -30,6 +39,7 @@ class DocumentOut(BaseModel):
     status: str
     retry_count: int
     chunk_count: int
+    pdf_coverage: PdfCoverageOut | None = None
     error_msg: str | None = None
     created_at: datetime
 

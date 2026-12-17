@@ -339,6 +339,30 @@ async function loadDocuments() {
   }
 }
 
+function pdfCoverageLabel(coverage) {
+  const total = coverage?.total_pages;
+  const indexed = coverage?.indexed_pages;
+  const ranges = coverage?.skipped_ranges;
+  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(indexed) || indexed < 1 ||
+      total < indexed || !Array.isArray(ranges)) return "页码覆盖未知，可重新索引查看。";
+  let missing = 0;
+  let previousEnd = 0;
+  const labels = [];
+  for (const range of ranges) {
+    if (!Array.isArray(range) || range.length !== 2) return "页码覆盖未知，可重新索引查看。";
+    const [first, last] = range;
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) ||
+        first <= previousEnd || last < first || last > total) return "页码覆盖未知，可重新索引查看。";
+    missing += last - first + 1;
+    previousEnd = last;
+    labels.push(first === last ? String(first) : first + "–" + last);
+  }
+  if (missing !== total - indexed) return "页码覆盖未知，可重新索引查看。";
+  const summary = indexed + "/" + total + " 页已索引";
+  return missing ? summary + "；第 " + labels.join("、") +
+    " 页未提取到可索引文本。如这些页包含课程内容，请上传可选中文字的 PDF。" : summary;
+}
+
 /** 渲染文档卡片、数量统计和教师操作。 */
 function renderDocuments() {
   // 文档卡片展示状态、片段数量，并按角色显示操作。
@@ -366,6 +390,8 @@ function renderDocuments() {
       : /没有解析出可用文本/.test(doc.error_msg || "")
         ? "未能提取文字，请检查原文是否包含可选中文本。"
         : "未能完成索引，可以重新提交已保存的文件。";
+    const coverage = isTeacher() && doc.file_type === "pdf" && doc.status === "SUCCESS"
+      ? pdfCoverageLabel(doc.pdf_coverage) : "";
     const actions = isTeacher()
       ? `<div class="document-actions">
           ${failed ? "" : `<button class="icon-button" type="button" data-doc-action="reindex" title="重新索引"
@@ -392,6 +418,7 @@ function renderDocuments() {
           <span>${Number(doc.chunk_count || 0)} 片段</span>
         </span>
         ${failed ? `<span class="document-failure">${failureReason}</span>` : ""}
+        ${coverage ? `<span class="document-coverage">${escapeHtml(coverage)}</span>` : ""}
         ${retry}
       </div>
       <div class="document-side">

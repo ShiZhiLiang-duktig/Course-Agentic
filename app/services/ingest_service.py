@@ -8,7 +8,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pypdf import PdfReader
 
 from app.core.config import settings
-from app.db.models import Document
+from app.db.models import Document, DocumentPdfCoverage
 from app.db.session import SessionLocal
 from app.services import cache_service, vector_store
 from app.services.embedding_service import embedding_service
@@ -41,13 +41,15 @@ def _clean(text: str) -> str:
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())
 
 
-def extract_chunks(path: Path, file_type: str) -> list[dict]:
+def _extract(path: Path, file_type: str) -> tuple[list[dict], int | None]:
     """返回带页码元数据的文本片段，供后续引用使用。"""
     splitter = _splitter()
     chunks: list[dict] = []
+    total_pages = None
 
     if file_type == "pdf":
         reader = PdfReader(str(path))
+        total_pages = len(reader.pages)
         for page_no, page in enumerate(reader.pages, start=1):
             text = _clean(page.extract_text() or "")
             if not text:
@@ -65,7 +67,25 @@ def extract_chunks(path: Path, file_type: str) -> list[dict]:
     else:
         raise ValueError(f"不支持的文件类型：{file_type}")
 
-    return chunks
+    return chunks, total_pages
+
+
+def extract_chunks(path: Path, file_type: str) -> list[dict]:
+    """返回带原始页码的片段，保留现有调用接口。"""
+    return _extract(path, file_type)[0]
+
+
+def _coverage(chunks: list[dict], total_pages: int) -> tuple[int, list[list[int]]]:
+    indexed = {chunk["page"] for chunk in chunks}
+    skipped: list[list[int]] = []
+    for page in range(1, total_pages + 1):
+        if page in indexed:
+            continue
+        if skipped and skipped[-1][1] == page - 1:
+            skipped[-1][1] = page
+        else:
+            skipped.append([page, page])
+    return len(indexed), skipped
 
 
 async def process_document(document_id: int) -> None:
@@ -89,7 +109,7 @@ async def process_document(document_id: int) -> None:
             raise FileNotFoundError(f"文件不存在：{path}")
 
         # 文档解析和本地向量化可能阻塞，放入线程执行。
-        chunks = await asyncio.to_thread(extract_chunks, path, doc.file_type)
+        chunks, total_pages = await asyncio.to_thread(_extract, path, doc.file_type)
         if not chunks:
             raise ValueError("文档没有解析出可用文本（可能是扫描件）")
 
@@ -104,6 +124,15 @@ async def process_document(document_id: int) -> None:
             chunks,
             embeddings,
         )
+
+        if total_pages is not None:
+            indexed_pages, skipped_ranges = _coverage(chunks, total_pages)
+            coverage = doc.pdf_coverage_record
+            if coverage is None:
+                coverage = doc.pdf_coverage_record = DocumentPdfCoverage()
+            coverage.total_pages = total_pages
+            coverage.indexed_pages = indexed_pages
+            coverage.skipped_ranges = skipped_ranges
 
         doc.status = "SUCCESS"
         doc.chunk_count = len(chunks)

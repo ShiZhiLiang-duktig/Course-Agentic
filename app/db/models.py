@@ -13,13 +13,14 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     DateTime,
+    ForeignKey,
     Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
 
@@ -91,7 +92,27 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
+    pdf_coverage_record: Mapped["DocumentPdfCoverage | None"] = relationship(
+        cascade="all, delete-orphan",
+    )
+
     __table_args__ = (Index("idx_doc_course_status", "course_id", "status"),)
+
+    @property
+    def pdf_coverage(self) -> "DocumentPdfCoverage | None":
+        return self.pdf_coverage_record if self.status == "SUCCESS" else None
+
+
+class DocumentPdfCoverage(Base):
+    """可选的 PDF 索引覆盖记录；旧文档不需要迁移或回填。"""
+    __tablename__ = "document_pdf_coverage"
+
+    document_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("document.id", ondelete="CASCADE"), primary_key=True,
+    )
+    total_pages: Mapped[int] = mapped_column(Integer)
+    indexed_pages: Mapped[int] = mapped_column(Integer)
+    skipped_ranges: Mapped[list[list[int]]] = mapped_column(JSON)
 
 
 class ChatSession(Base):
