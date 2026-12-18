@@ -9,6 +9,9 @@ const state = {
   currentCourseId: null,
   sessionId: null,
   documents: [],
+  documentView: "all",
+  documentViewCourse: null,
+  documentsLoaded: false,
   selectedFile: null,
   pollingTimer: null,
   documentLoadId: 0,
@@ -179,6 +182,9 @@ function logout(showMessage = true) {
   state.currentCourseId = null;
   state.sessionId = null;
   state.documents = [];
+  state.documentsLoaded = false;
+  state.documentView = "all";
+  state.documentViewCourse = null;
   clearTimeout(state.pollingTimer);
   sessionStorage.removeItem("yzh_token");
   sessionStorage.removeItem("yzh_user");
@@ -281,6 +287,9 @@ async function selectCourse(courseId, closeSidebar = true) {
     clearDocumentPolling();
     state.documentLoadId += 1;
     state.documents = [];
+    state.documentsLoaded = false;
+    state.documentView = "all";
+    state.documentViewCourse = null;
     $("currentCourseName").textContent = "选择一门课程";
     $("breadcrumbCourse").textContent = "未选择";
     renderDocuments();
@@ -292,6 +301,9 @@ async function selectCourse(courseId, closeSidebar = true) {
 
   if (state.currentCourseId !== Number(course.id)) {
     state.documents = [];
+    state.documentsLoaded = false;
+    state.documentView = "all";
+    state.documentViewCourse = null;
     renderDocuments();
   }
   state.currentCourseId = Number(course.id);
@@ -327,6 +339,7 @@ async function loadDocuments() {
     const documents = await response.json();
     if (!stillCurrent()) return;
     state.documents = documents;
+    state.documentsLoaded = true;
     renderDocuments();
 
     if (documents.some((doc) => ["PENDING", "PROCESSING"].includes(doc.status))) {
@@ -339,28 +352,58 @@ async function loadDocuments() {
   }
 }
 
-function pdfCoverageLabel(coverage) {
+function readPdfCoverage(coverage) {
   const total = coverage?.total_pages;
   const indexed = coverage?.indexed_pages;
   const ranges = coverage?.skipped_ranges;
   if (!Number.isSafeInteger(total) || !Number.isSafeInteger(indexed) || indexed < 1 ||
-      total < indexed || !Array.isArray(ranges)) return "页码覆盖未知，可重新索引查看。";
+      total < indexed || !Array.isArray(ranges)) return null;
   let missing = 0;
   let previousEnd = 0;
   const labels = [];
   for (const range of ranges) {
-    if (!Array.isArray(range) || range.length !== 2) return "页码覆盖未知，可重新索引查看。";
+    if (!Array.isArray(range) || range.length !== 2) return null;
     const [first, last] = range;
     if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) ||
-        first <= previousEnd || last < first || last > total) return "页码覆盖未知，可重新索引查看。";
+        first <= previousEnd || last < first || last > total) return null;
     missing += last - first + 1;
     previousEnd = last;
     labels.push(first === last ? String(first) : first + "–" + last);
   }
-  if (missing !== total - indexed) return "页码覆盖未知，可重新索引查看。";
+  if (missing !== total - indexed) return null;
+  return { total, indexed, labels };
+}
+
+function pdfCoverageLabel(coverage) {
+  if (!coverage) return "页码覆盖未知，可重新索引查看。";
+  const { total, indexed, labels } = coverage;
   const summary = indexed + "/" + total + " 页已索引";
-  return missing ? summary + "；第 " + labels.join("、") +
+  return labels.length ? summary + "；第 " + labels.join("、") +
     " 页未提取到可索引文本。如这些页包含课程内容，请上传可选中文字的 PDF。" : summary;
+}
+
+const documentViews = {
+  all: "全部资料",
+  attention: "需处理的资料",
+  failed: "索引失败",
+  partial: "部分页未索引",
+  unknown: "覆盖未知",
+  processing: "排队或索引中",
+};
+
+function documentWorkType(doc, coverage) {
+  if (doc.status === "FAILED") return "failed";
+  if (["PENDING", "PROCESSING"].includes(doc.status)) return "processing";
+  if (doc.status !== "SUCCESS" || doc.file_type !== "pdf") return "";
+  if (!coverage) return "unknown";
+  return coverage.labels.length ? "partial" : "";
+}
+
+function setDocumentView(value) {
+  if (!isTeacher() || !state.currentCourseId || !Object.hasOwn(documentViews, value)) return;
+  state.documentView = value;
+  state.documentViewCourse = state.currentCourseId;
+  renderDocuments();
 }
 
 /** 渲染文档卡片、数量统计和教师操作。 */
@@ -373,11 +416,35 @@ function renderDocuments() {
   $("chunkCount").textContent = String(
     documents.reduce((total, doc) => total + Number(doc.chunk_count || 0), 0),
   );
-  $("emptyDocuments").classList.toggle("hidden", documents.length > 0);
-  $("docListStatus").textContent = documents.length ? `${documents.length} 项` : "";
+  const teacher = isTeacher();
+  const showTriage = teacher && Boolean(state.currentCourseId) && state.documentsLoaded;
+  const view = showTriage && state.documentViewCourse === state.currentCourseId ? state.documentView : "all";
+  const categories = { failed: 0, partial: 0, unknown: 0, processing: 0 };
+  const rows = documents.map(doc => {
+    const coverage = teacher && doc.file_type === "pdf" && doc.status === "SUCCESS"
+      ? readPdfCoverage(doc.pdf_coverage) : null;
+    const type = teacher ? documentWorkType(doc, coverage) : "";
+    if (type) categories[type]++;
+    return {doc, coverage, type};
+  });
+  const needsAction = type => type === "failed" || type === "partial" || type === "unknown";
+  const visible = rows.filter(({type}) => view === "all" || view === type || (view === "attention" && needsAction(type)));
+  const totals = { ...categories, all: documents.length,
+    attention: categories.failed + categories.partial + categories.unknown };
+  $("documentTriage").classList.toggle("hidden", !showTriage);
+  if (showTriage) {
+    const select = $("documentView");
+    for (const option of select.options ?? []) option.textContent = documentViews[option.value] + "（" + totals[option.value] + "）";
+    select.value = view;
+  }
+  $("emptyDocuments").classList.toggle("hidden", documents.length > 0 || view !== "all");
+  $("emptyDocumentView").classList.toggle("hidden", view === "all" || visible.length > 0);
+  $("emptyDocumentView").textContent = view === "attention" ? "当前没有需处理的资料。" : "当前筛选没有匹配的资料。";
+  $("documentListTitle").textContent = documentViews[view];
+  $("docListStatus").textContent = (documents.length || view !== "all") ? `${visible.length} 项` : "";
   updateIndexStatus(documents);
 
-  documents.forEach((doc) => {
+  visible.forEach(({doc, coverage: pageCoverage}) => {
     const status = statusInfo(doc.status);
     const item = document.createElement("article");
     item.className = "document-item";
@@ -390,8 +457,8 @@ function renderDocuments() {
       : /没有解析出可用文本/.test(doc.error_msg || "")
         ? "未能提取文字，请检查原文是否包含可选中文本。"
         : "未能完成索引，可以重新提交已保存的文件。";
-    const coverage = isTeacher() && doc.file_type === "pdf" && doc.status === "SUCCESS"
-      ? pdfCoverageLabel(doc.pdf_coverage) : "";
+    const coverage = teacher && doc.file_type === "pdf" && doc.status === "SUCCESS"
+      ? pdfCoverageLabel(pageCoverage) : "";
     const actions = isTeacher()
       ? `<div class="document-actions">
           ${failed ? "" : `<button class="icon-button" type="button" data-doc-action="reindex" title="重新索引"
@@ -1362,6 +1429,7 @@ function bindEvents() {
   $("clearFile").addEventListener("click", clearSelectedFile);
   $("uploadBtn").addEventListener("click", uploadDocument);
   $("refreshDocs").addEventListener("click", loadDocuments);
+  $("documentView").addEventListener("change", (event) => setDocumentView(event.target.value));
 
   ["dragenter", "dragover"].forEach((name) => {
     $("dropzone").addEventListener(name, (event) => {

@@ -21,6 +21,7 @@ function fixture(fetch) {
     addEventListener() {},
     set innerHTML(html) { this.html = html; this.children = []; },
     appendChild(child) { this.children.push(child); },
+    replaceChildren(...children) { this.children = children; },
   });
   const $ = (id) => {
     if (!els.has(id)) els.set(id, element());
@@ -43,7 +44,7 @@ function fixture(fetch) {
     showToast = recordToast;
   `, context);
   const run = (src) => vm.runInContext(src, context);
-  return { run, timers, notifications, row: () => $("docList").children[0]?.html ?? "" };
+  return { run, timers, notifications, element: $, rows: () => $("docList").children.map(item => item.html).join("\n"), row: () => $("docList").children[0]?.html ?? "" };
 }
 
 test("a lost queue submission stays visible; retry polls the same document until success", async () => {
@@ -129,4 +130,62 @@ test("teacher sees PDF coverage, skipped original page ranges, and a replacement
   current = doc("SUCCESS");
   await f.run('state.user={role:"STUDENT"}; loadDocuments()');
   assert.doesNotMatch(f.row(), /页码覆盖未知|页已索引/);
+});
+
+test("teacher can work a mixed queue without treating pending or healthy documents as problems", async () => {
+  const full = {total_pages:3,indexed_pages:3,skipped_ranges:[]};
+  const partial = {total_pages:3,indexed_pages:2,skipped_ranges:[[2,2]]};
+  const row = (id, filename, status, extra={}) => ({...doc(status),id,filename,...extra});
+  let records = [
+    row(1,"缺页.pdf","SUCCESS",{pdf_coverage:partial}),
+    row(17,"失败.pdf","FAILED"),
+    row(3,"旧版.pdf","SUCCESS"),
+    row(4,"索引中.pdf","PROCESSING"),
+    row(5,"完整.pdf","SUCCESS",{pdf_coverage:full}),
+    row(6,"可用.md","SUCCESS",{file_type:"md"}),
+  ];
+  let requests = 0;
+  const f = fixture(async (url, opts) => {
+    requests++;
+    if (url === "/api/courses/1/documents") return Response.json(records);
+    assert.equal(url, "/api/documents/17/reindex");
+    assert.equal(opts.method, "POST");
+    records = records.map(r => r.id === 17 ? {...r,status:"PENDING"} : r);
+    return Response.json(records[1]);
+  });
+  await f.run("loadDocuments();");
+  f.run('setDocumentView("attention")');
+  assert.equal(requests,1);
+  assert.match(f.rows(), /缺页\.pdf[\s\S]*失败\.pdf[\s\S]*旧版\.pdf/);
+  assert.doesNotMatch(f.rows(), /索引中\.pdf|完整\.pdf|可用\.md/);
+  assert.equal(f.element("docCount").textContent,"6");
+  f.run('setDocumentView("failed")');
+  assert.match(f.row(), /失败\.pdf/);
+  await f.run('changeDocument("17", "reindex")');
+  assert.equal(f.rows(),"");
+  f.run('setDocumentView("processing")');
+  assert.match(f.rows(), /失败\.pdf[\s\S]*索引中\.pdf/);
+  records = records.map(r => ({...r,status:"SUCCESS",pdf_coverage:full}));
+  f.run('setDocumentView("attention")');
+  const callback = [...f.timers.values()][0];
+  await callback();
+  assert.equal(f.rows(),"");
+  assert.match(f.element("emptyDocumentView").textContent,/没有需处理/);
+  f.run('setDocumentView("all")');
+  assert.equal(f.element("docList").children.length,6);
+});
+
+test("document triage does not leak a filter to another course or a student", async () => {
+  const f = fixture(async url => Response.json([
+    {...doc("SUCCESS"), filename:url.endsWith("/2/documents") ? "新课.pdf" : "旧课.pdf"},
+  ]));
+  await f.run('loadDocuments();');
+  f.run('setDocumentView("failed")');
+  assert.equal(f.rows(),"");
+  await f.run('state.courses=[{id:1,name:"旧课"},{id:2,name:"新课"}]; selectCourse(2,false);');
+  assert.match(f.rows(),/新课\.pdf/);
+  assert.equal(f.element("documentView").value,"all");
+  f.run('state.user={role:"STUDENT"}; setDocumentView("failed"); renderDocuments()');
+  assert.match(f.rows(),/新课\.pdf/);
+  assert.equal(f.element("documentListTitle").textContent,"全部资料");
 });

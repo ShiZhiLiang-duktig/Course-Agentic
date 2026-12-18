@@ -1596,6 +1596,25 @@ svg {
   margin-top: 8px;
 }
 
+.document-triage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.document-triage select {
+  max-width: 100%;
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper-strong);
+  color: var(--text);
+  font: inherit;
+}
+
 .document-list-header {
   display: flex;
   align-items: center;

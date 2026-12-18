@@ -278,11 +278,23 @@
             </button>
           </section>
 
+          <div class="document-triage hidden" id="documentTriage">
+            <label for="documentView">资料筛选</label>
+            <select id="documentView" aria-controls="docList">
+              <option value="all">全部资料</option>
+              <option value="attention">需处理的资料</option>
+              <option value="failed">索引失败</option>
+              <option value="partial">部分页未索引</option>
+              <option value="unknown">覆盖未知</option>
+              <option value="processing">排队或索引中</option>
+            </select>
+          </div>
           <div class="document-list-header">
-            <span>全部资料</span>
-            <span id="docListStatus"></span>
+            <span id="documentListTitle">全部资料</span>
+            <span id="docListStatus" role="status"></span>
           </div>
           <div class="document-list" id="docList"></div>
+          <p class="empty-documents hidden" id="emptyDocumentView"></p>
           <div class="empty-documents" id="emptyDocuments">
             <i data-lucide="files"></i>
             <strong>还没有课程资料</strong>
