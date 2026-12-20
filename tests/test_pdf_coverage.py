@@ -112,3 +112,63 @@ class PdfCoverageTest(unittest.IsolatedAsyncioTestCase):
         await self.ingest()
         self.assertEqual(self.status()["status"], "SUCCESS")
         self.assertIsNone(self.status()["pdf_coverage"])
+
+
+class PdfPreviewTest(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_uses_original_pages_and_does_not_submit_indexing(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+
+        from starlette.datastructures import UploadFile
+        from unittest.mock import Mock
+        from app.api import documents
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.pdf"
+            write_pdf(path, ["Page one", "", "Page three"])
+            data = path.read_bytes()
+            db = Mock()
+            db.get.return_value = SimpleNamespace(owner_id=7)
+            with (
+                patch.object(documents, "save_upload") as save,
+                patch.object(documents.mq_service, "publish_document_task") as publish,
+                patch.object(worker.embedding_service, "aembed_texts") as embed,
+            ):
+                got = await documents.preview_pdf_upload(1, UploadFile(BytesIO(data), filename="fixture.pdf"),
+                                                         db, SimpleNamespace(id=7, role="TEACHER"))
+            self.assertEqual(got, {"total_pages": 3, "text_pages": 2, "skipped_ranges": [[2, 2]]})
+            self.assertEqual([c["page"] for c in worker.extract_chunks(path, "pdf")], [1, 3])
+            for mock in (save, publish, embed, db.add, db.commit, db.query):
+                mock.assert_not_called()
+            write_pdf(path, ["", ""])
+            self.assertEqual(worker.preview_pdf(path.read_bytes(), 100),
+                             {"total_pages": 2, "text_pages": 0, "skipped_ranges": [[1, 2]]})
+            with self.assertRaisesRegex(worker.PdfPreviewLimit, "最多支持 1 页"):
+                worker.preview_pdf(data, 1)
+
+    async def test_preview_rejects_wrong_owner_wrong_type_large_empty_and_corrupt(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from fastapi import HTTPException
+        from starlette.datastructures import UploadFile
+        from app.api import documents
+
+        db = Mock()
+        db.get.return_value = SimpleNamespace(owner_id=7)
+        teacher = SimpleNamespace(id=7, role="TEACHER")
+        cases = [
+            (UploadFile(BytesIO(b""), filename="x.pdf"), SimpleNamespace(id=8, role="TEACHER"), 403),
+            (UploadFile(BytesIO(b"foo"), filename="x.md"), teacher, 400),
+            (UploadFile(BytesIO(b"foo"), filename="x.pdf", size=99*1024*1024), teacher, 413),
+            (UploadFile(BytesIO(b""), filename="x.pdf"), teacher, 400),
+            (UploadFile(BytesIO(b"this is not a PDF"), filename="x.pdf"), teacher, 422),
+        ]
+        for file, user, expected in cases:
+            with self.assertRaises(HTTPException) as error:
+                await documents.preview_pdf_upload(1, file, db, user)
+            self.assertEqual(error.exception.status_code, expected)
+            await file.close()
+        db.add.assert_not_called()
+        db.commit.assert_not_called()

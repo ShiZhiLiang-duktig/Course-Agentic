@@ -44,3 +44,9 @@ class DocumentOut(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+class PdfPreviewOut(BaseModel):
+    """尚未索引的 PDF 文本覆盖预览。"""
+    total_pages: int
+    text_pages: int
+    skipped_ranges: list[tuple[int, int]]

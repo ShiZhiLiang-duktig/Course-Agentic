@@ -5,19 +5,66 @@
 
 import asyncio
 import logging
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user, require_teacher
+from app.core.config import settings
 from app.db.models import Course, Document, User
 from app.db.session import get_db
-from app.schemas.document import DocumentOut
+from app.schemas.document import DocumentOut, PdfPreviewOut
 from app.services import cache_service, mq_service, vector_store
+from app.services.ingest_service import PdfPreviewLimit, preview_pdf
 from app.utils.files import save_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["documents"])
+
+
+_pdf_preview_slot = asyncio.Semaphore(1)
+_PDF_PREVIEW_MAX_MB = 8
+_PDF_PREVIEW_MAX_PAGES = 100
+
+
+def _require_upload_course(course_id: int, db: Session, user: User) -> None:
+    course = db.get(Course, course_id)
+    if course is None:
+        raise HTTPException(status_code=404, detail="课程不存在")
+    if user.role != "ADMIN" and course.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="只能给自建课程上传资料")
+
+
+@router.post("/courses/{course_id}/documents/pdf-preview", response_model=PdfPreviewOut)
+async def preview_pdf_upload(
+    course_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_teacher),
+) -> dict:
+    """检查所选文件，不写资料表、原件或索引队列。"""
+    _require_upload_course(course_id, db, user)
+    if Path(file.filename or "").suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="仅支持预检 PDF。")
+    if _pdf_preview_slot.locked():
+        raise HTTPException(status_code=429, detail="已有 PDF 正在检查，请稍后重试。")
+    limit_mb = min(_PDF_PREVIEW_MAX_MB, settings.max_upload_mb)
+    limit_bytes = limit_mb * 1024 * 1024
+    async with _pdf_preview_slot:
+        if file.size is not None and file.size > limit_bytes:
+            raise HTTPException(status_code=413, detail=f"PDF 预检最多支持 {limit_mb} MB，可直接上传。")
+        data = await file.read(limit_bytes + 1)
+        if len(data) > limit_bytes:
+            raise HTTPException(status_code=413, detail=f"PDF 预检最多支持 {limit_mb} MB，可直接上传。")
+        if not data:
+            raise HTTPException(status_code=400, detail="文件为空。")
+        try:
+            return await asyncio.to_thread(preview_pdf, data, _PDF_PREVIEW_MAX_PAGES)
+        except PdfPreviewLimit as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="无法读取该 PDF，请检查文件或换一份再试。") from exc
 
 
 @router.post(
@@ -32,11 +79,7 @@ async def upload_document(
     user: User = Depends(require_teacher),
 ) -> Document:
     """保存上传文件并提交异步入库任务。"""
-    course = db.get(Course, course_id)
-    if course is None:
-        raise HTTPException(status_code=404, detail="课程不存在")
-    if user.role != "ADMIN" and course.owner_id != user.id:
-        raise HTTPException(status_code=403, detail="只能给自建课程上传资料")
+    _require_upload_course(course_id, db, user)
 
     path, md5, size, file_type = await save_upload(file)
 

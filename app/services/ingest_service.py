@@ -41,6 +41,35 @@ def _clean(text: str) -> str:
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())
 
 
+def _pdf_pieces(reader: PdfReader, splitter: RecursiveCharacterTextSplitter):
+    for page_no, page in enumerate(reader.pages, start=1):
+        text = _clean(page.extract_text() or "")
+        if text:
+            pieces = [piece.strip() for piece in splitter.split_text(text) if piece.strip()]
+            if pieces:
+                yield page_no, pieces
+
+
+class PdfPreviewLimit(ValueError):
+    """PDF 不符合预检范围，但可按常规流程上传。"""
+
+
+def preview_pdf(data: bytes, max_pages: int) -> dict:
+    """读取文本覆盖，不保存全文或创建索引。"""
+    from io import BytesIO
+
+    reader = PdfReader(BytesIO(data))
+    if reader.is_encrypted:
+        raise PdfPreviewLimit("无法检查加密的 PDF，请选择无需密码的副本。")
+    total = len(reader.pages)
+    if not total:
+        raise PdfPreviewLimit("PDF 没有可检查的页面。")
+    if total > max_pages:
+        raise PdfPreviewLimit(f"预检最多支持 {max_pages} 页，可跳过检查并直接上传。")
+    pages = {page for page, _ in _pdf_pieces(reader, _splitter())}
+    return {"total_pages": total, "text_pages": len(pages), "skipped_ranges": _missing_ranges(pages, total)}
+
+
 def _extract(path: Path, file_type: str) -> tuple[list[dict], int | None]:
     """返回带页码元数据的文本片段，供后续引用使用。"""
     splitter = _splitter()
@@ -50,14 +79,8 @@ def _extract(path: Path, file_type: str) -> tuple[list[dict], int | None]:
     if file_type == "pdf":
         reader = PdfReader(str(path))
         total_pages = len(reader.pages)
-        for page_no, page in enumerate(reader.pages, start=1):
-            text = _clean(page.extract_text() or "")
-            if not text:
-                continue
-            for piece in splitter.split_text(text):
-                piece = piece.strip()
-                if piece:
-                    chunks.append({"text": piece, "page": page_no})
+        for page_no, pieces in _pdf_pieces(reader, splitter):
+            chunks.extend({"text": piece, "page": page_no} for piece in pieces)
     elif file_type == "md":
         text = _clean(path.read_text(encoding="utf-8", errors="ignore"))
         for piece in splitter.split_text(text):
@@ -77,6 +100,10 @@ def extract_chunks(path: Path, file_type: str) -> list[dict]:
 
 def _coverage(chunks: list[dict], total_pages: int) -> tuple[int, list[list[int]]]:
     indexed = {chunk["page"] for chunk in chunks}
+    return len(indexed), _missing_ranges(indexed, total_pages)
+
+
+def _missing_ranges(indexed: set[int], total_pages: int) -> list[list[int]]:
     skipped: list[list[int]] = []
     for page in range(1, total_pages + 1):
         if page in indexed:
@@ -85,7 +112,7 @@ def _coverage(chunks: list[dict], total_pages: int) -> tuple[int, list[list[int]
             skipped[-1][1] = page
         else:
             skipped.append([page, page])
-    return len(indexed), skipped
+    return skipped
 
 
 async def process_document(document_id: int) -> None:

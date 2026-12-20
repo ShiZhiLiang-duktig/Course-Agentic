@@ -28,7 +28,7 @@ function fixture(fetch) {
     return els.get(id);
   };
   const context = vm.createContext({
-    fetch, Response, setTimeout: () => 0,
+    fetch, Response, FormData, AbortController, setTimeout: () => 0,
     clearTimeout: (id) => timers.delete(id),
     window: { setTimeout: (cb) => (timers.set(++timerId, cb), timerId) },
     sessionStorage: { getItem: () => null },
@@ -188,4 +188,34 @@ test("document triage does not leak a filter to another course or a student", as
   f.run('state.user={role:"STUDENT"}; setDocumentView("failed"); renderDocuments()');
   assert.match(f.rows(),/新课\.pdf/);
   assert.equal(f.element("documentListTitle").textContent,"全部资料");
+});
+
+test("PDF preview ignores a replaced file, can retry parse errors, and never submits indexing", async () => {
+  let release;
+  let requests = 0;
+  const pending = new Promise(resolve => { release = resolve; });
+  const f = fixture(async (url, options) => {
+    assert.equal(url,"/api/courses/1/documents/pdf-preview");
+    assert.equal(options.method,"POST");
+    if (++requests === 1) return pending;
+    if (requests === 2) return Response.json({detail:"文件无法读取"},{status:422});
+    return Response.json({total_pages:3,text_pages:0,skipped_ranges:[[1,3]]});
+  });
+  f.run('chooseFile({name:"first.pdf",size:10});');
+  const old = f.run('checkSelectedPdf()');
+  await f.run('checkSelectedPdf()');
+  assert.equal(requests,1);
+  f.run('chooseFile({name:"second.pdf",size:12});');
+  release(Response.json({total_pages:1,text_pages:1,skipped_ranges:[]}));
+  await old;
+  assert.equal(f.element("pdfPreviewStatus").textContent,"");
+  await f.run("checkSelectedPdf()");
+  assert.match(f.element("pdfPreviewStatus").textContent,/无法读取.*直接上传/);
+  assert.equal(f.element("pdfPreviewBtn").disabled,false);
+  await f.run("checkSelectedPdf()");
+  assert.match(f.element("pdfPreviewStatus").textContent,/0\/3 页可提取文字，尚未建立索引/);
+  assert.match(f.element("pdfPreviewStatus").textContent,/第 1–3 页/);
+  f.run('chooseFile({name:"notes.md",size:15});');
+  await f.run("checkSelectedPdf()");
+  assert.equal(requests,3);
 });

@@ -13,6 +13,7 @@ const state = {
   documentViewCourse: null,
   documentsLoaded: false,
   selectedFile: null,
+  pdfPreviewController: null,
   pollingTimer: null,
   documentLoadId: 0,
   documentReindexing: new Set(),
@@ -175,6 +176,7 @@ function saveSession() {
 /** 中止活动流、清理本地状态并返回登录页面。 */
 function logout(showMessage = true) {
   closeReviewNotebook();
+  clearSelectedFile();
   state.streamController?.abort();
   state.token = "";
   state.user = null;
@@ -283,6 +285,7 @@ async function selectCourse(courseId, closeSidebar = true) {
   closeReviewNotebook();
   // 切换课程会开始新的问答范围，并刷新对应资料。
   if (courseId === null || courseId === undefined) {
+    clearSelectedFile();
     state.currentCourseId = null;
     clearDocumentPolling();
     state.documentLoadId += 1;
@@ -300,6 +303,7 @@ async function selectCourse(courseId, closeSidebar = true) {
   if (!course) return;
 
   if (state.currentCourseId !== Number(course.id)) {
+    clearSelectedFile();
     state.documents = [];
     state.documentsLoaded = false;
     state.documentView = "all";
@@ -352,11 +356,11 @@ async function loadDocuments() {
   }
 }
 
-function readPdfCoverage(coverage) {
+function readPdfCoverage(coverage, minIndexed = 1) {
   const total = coverage?.total_pages;
   const indexed = coverage?.indexed_pages;
   const ranges = coverage?.skipped_ranges;
-  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(indexed) || indexed < 1 ||
+  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(indexed) || indexed < minIndexed ||
       total < indexed || !Array.isArray(ranges)) return null;
   let missing = 0;
   let previousEnd = 0;
@@ -581,7 +585,9 @@ function chooseFile(file) {
     showToast("仅支持 PDF 和 Markdown 文件", "error");
     return;
   }
+  resetPdfPreview();
   state.selectedFile = file;
+  $("pdfPreviewBtn").classList.toggle("hidden", extension !== "pdf");
   $("selectedFileName").textContent = file.name;
   $("selectedFileSize").textContent = formatBytes(file.size);
   $("selectedFile").classList.remove("hidden");
@@ -590,34 +596,86 @@ function chooseFile(file) {
 
 /** 清空文件选择界面和浏览器输入框。 */
 function clearSelectedFile() {
+  resetPdfPreview();
+  $("pdfPreviewBtn").classList.add("hidden");
   state.selectedFile = null;
   $("fileInput").value = "";
   $("selectedFile").classList.add("hidden");
   $("uploadBtn").classList.add("hidden");
 }
 
+function resetPdfPreview() {
+  state.pdfPreviewController?.abort();
+  state.pdfPreviewController = null;
+  $("pdfPreviewBtn").disabled = false;
+  $("pdfPreviewStatus").textContent = "";
+}
+
+/** 可选的上传前检查，不提交索引。 */
+async function checkSelectedPdf() {
+  const file = state.selectedFile;
+  const course = state.currentCourseId;
+  if (!isTeacher() || !course || !file || !/\.pdf$/i.test(file.name) || state.pdfPreviewController) return;
+
+  const controller = new AbortController();
+  const stillCurrent = () => state.pdfPreviewController === controller &&
+    state.currentCourseId === course && state.selectedFile === file;
+  state.pdfPreviewController = controller;
+  const button = $("pdfPreviewBtn");
+  const status = $("pdfPreviewStatus");
+  button.disabled = true;
+  status.textContent = "正在检查可提取文字…";
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    const response = await api(`/api/courses/${course}/documents/pdf-preview`, {
+      method: "POST", body: form, signal: controller.signal,
+    });
+    if (!response.ok) throw await responseError(response, "PDF 检查失败");
+    const result = await response.json();
+    if (!stillCurrent()) return;
+    const coverage = readPdfCoverage({ ...result, indexed_pages: result?.text_pages }, 0);
+    if (!coverage) throw new Error("检查结果不完整");
+    const { total, indexed, labels } = coverage;
+    const skipped = labels.length ? ` 第 ${labels.join("、")} 页未提取到文字。` : "";
+    const guidance = !indexed ? "建议先换成可选中文字的 PDF。" :
+      labels.length ? "如果这些页包含课程内容，建议换成可选中文字的 PDF。" : "";
+    status.textContent = `预计 ${indexed}/${total} 页可提取文字，尚未建立索引。${skipped}${guidance}`;
+  } catch (error) {
+    if (stillCurrent()) status.textContent = `${error.message}。可重试检查、换文件或直接上传。`;
+  } finally {
+    if (state.pdfPreviewController === controller) {
+      state.pdfPreviewController = null;
+      button.disabled = false;
+    }
+  }
+}
+
 /** 上传所选资料文件并启动后台入库任务。 */
 async function uploadDocument() {
   // 接口会快速返回，文档在后台任务消费消息前保持待处理状态。
   if (!state.selectedFile || !state.currentCourseId) return;
+  const course = state.currentCourseId;
+  const file = state.selectedFile;
   const button = $("uploadBtn");
+  if (button.disabled) return;
   const label = button.querySelector("span");
   button.disabled = true;
   label.textContent = "正在提交索引";
 
   const form = new FormData();
-  form.append("file", state.selectedFile);
+  form.append("file", file);
 
   try {
-    const response = await api(`/api/courses/${state.currentCourseId}/documents`, {
+    const response = await api(`/api/courses/${course}/documents`, {
       method: "POST",
       body: form,
     });
     if (!response.ok) throw await responseError(response, "上传失败，请稍后重试");
     const document = await response.json();
-    clearSelectedFile();
+    if (state.currentCourseId === course && state.selectedFile === file) clearSelectedFile();
     showToast(`《${document.filename}》已进入索引队列`);
-    await loadDocuments();
+    if (state.currentCourseId === course) await loadDocuments();
   } catch (error) {
     showToast(error.message, "error");
   } finally {
@@ -1428,6 +1486,7 @@ function bindEvents() {
   $("fileInput").addEventListener("change", () => chooseFile($("fileInput").files[0]));
   $("clearFile").addEventListener("click", clearSelectedFile);
   $("uploadBtn").addEventListener("click", uploadDocument);
+  $("pdfPreviewBtn").addEventListener("click", checkSelectedPdf);
   $("refreshDocs").addEventListener("click", loadDocuments);
   $("documentView").addEventListener("change", (event) => setDocumentView(event.target.value));
 
