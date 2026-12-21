@@ -14,6 +14,7 @@ const state = {
   documentsLoaded: false,
   selectedFile: null,
   pdfPreviewController: null,
+  retrievalController: null,
   pollingTimer: null,
   documentLoadId: 0,
   documentReindexing: new Set(),
@@ -175,6 +176,8 @@ function saveSession() {
 
 /** 中止活动流、清理本地状态并返回登录页面。 */
 function logout(showMessage = true) {
+  resetRetrievalPreview();
+  $("retrievalPreview").classList.add("hidden");
   closeReviewNotebook();
   clearSelectedFile();
   state.streamController?.abort();
@@ -282,11 +285,13 @@ function renderCourses() {
 
 /** 选择课程，重置问答范围并刷新资料。 */
 async function selectCourse(courseId, closeSidebar = true) {
+  resetRetrievalPreview();
   closeReviewNotebook();
   // 切换课程会开始新的问答范围，并刷新对应资料。
   if (courseId === null || courseId === undefined) {
     clearSelectedFile();
     state.currentCourseId = null;
+    $("retrievalPreview").classList.add("hidden");
     clearDocumentPolling();
     state.documentLoadId += 1;
     state.documents = [];
@@ -311,6 +316,7 @@ async function selectCourse(courseId, closeSidebar = true) {
     renderDocuments();
   }
   state.currentCourseId = Number(course.id);
+  $("retrievalPreview").classList.toggle("hidden", !canPreviewRetrieval());
   state.sessionId = null;
   resetConversation();
   renderCourses();
@@ -609,6 +615,69 @@ function resetPdfPreview() {
   state.pdfPreviewController = null;
   $("pdfPreviewBtn").disabled = false;
   $("pdfPreviewStatus").textContent = "";
+}
+
+function canPreviewRetrieval() {
+  const course = currentCourse();
+  return Boolean(course && isTeacher() &&
+    (state.user.role === "ADMIN" || Number(course.owner_id) === Number(state.user.id)));
+}
+
+function resetRetrievalPreview() {
+  state.retrievalController?.abort();
+  state.retrievalController = null;
+  $("retrievalPreview").open = false;
+  $("retrievalQuestion").value = "";
+  $("retrievalBtn").disabled = false;
+  $("retrievalStatus").textContent = "";
+  $("retrievalHits").replaceChildren();
+}
+
+async function runRetrievalPreview(event) {
+  event?.preventDefault();
+  if (!canPreviewRetrieval() || state.retrievalController) return;
+  const question = $("retrievalQuestion").value.trim();
+  const course = state.currentCourseId;
+  if (!question || question.length > 500) {
+    $("retrievalStatus").textContent = "请输入 1–500 字的试查问题。";
+    return;
+  }
+  const controller = new AbortController();
+  state.retrievalController = controller;
+  const stillCurrent = () => state.retrievalController === controller && state.currentCourseId === course;
+  $("retrievalBtn").disabled = true;
+  $("retrievalHits").replaceChildren();
+  $("retrievalStatus").textContent = "正在试查来源…";
+  try {
+    const response = await api(`/api/courses/${course}/documents/retrieval-preview`, {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({question}), signal: controller.signal,
+    });
+    if (!response.ok) throw await responseError(response, "试查失败");
+    const result = await response.json();
+    if (!stillCurrent()) return;
+    if (!Array.isArray(result.hits) || typeof result.has_indexed_documents !== "boolean") throw new Error("试查结果不完整");
+    $("retrievalStatus").textContent = !result.has_indexed_documents ? "还没有已完成索引的资料，请先上传或等待索引。" :
+      result.hits.length ? `「${question}」：命中 ${result.hits.length} 个片段，仅供核对，不能保证支持答案。` :
+      "未检索到片段，可换个问法再试。";
+    for (const hit of result.hits) {
+      const row = document.createElement("li");
+      const title = document.createElement("strong");
+      title.textContent = `${hit.filename} · ${hit.page ? "第 " + hit.page + " 页" : "页码未知"}`;
+      const excerpt = document.createElement("p");
+      excerpt.textContent = hit.snippet;
+      row.appendChild(title);
+      row.appendChild(excerpt);
+      $("retrievalHits").appendChild(row);
+    }
+  } catch (error) {
+    if (stillCurrent()) $("retrievalStatus").textContent = error.message + "。可重试，问题已保留。";
+  } finally {
+    if (state.retrievalController === controller) {
+      state.retrievalController = null;
+      $("retrievalBtn").disabled = false;
+    }
+  }
 }
 
 /** 可选的上传前检查，不提交索引。 */
@@ -1487,6 +1556,7 @@ function bindEvents() {
   $("clearFile").addEventListener("click", clearSelectedFile);
   $("uploadBtn").addEventListener("click", uploadDocument);
   $("pdfPreviewBtn").addEventListener("click", checkSelectedPdf);
+  $("retrievalForm").addEventListener("submit", runRetrievalPreview);
   $("refreshDocs").addEventListener("click", loadDocuments);
   $("documentView").addEventListener("change", (event) => setDocumentView(event.target.value));
 

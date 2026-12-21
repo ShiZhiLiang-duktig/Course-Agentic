@@ -14,8 +14,9 @@ from app.api.deps import get_current_user, require_teacher
 from app.core.config import settings
 from app.db.models import Course, Document, User
 from app.db.session import get_db
-from app.schemas.document import DocumentOut, PdfPreviewOut
+from app.schemas.document import DocumentOut, PdfPreviewOut, RetrievalPreviewIn, RetrievalPreviewOut
 from app.services import cache_service, mq_service, vector_store
+from app.services.embedding_service import embedding_service
 from app.services.ingest_service import PdfPreviewLimit, preview_pdf
 from app.utils.files import save_upload
 
@@ -65,6 +66,53 @@ async def preview_pdf_upload(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=422, detail="无法读取该 PDF，请检查文件或换一份再试。") from exc
+
+
+_retrieval_preview_slot = asyncio.Semaphore(1)
+
+
+@router.post("/courses/{course_id}/documents/retrieval-preview", response_model=RetrievalPreviewOut)
+async def preview_retrieval(
+    course_id: int,
+    body: RetrievalPreviewIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_teacher),
+) -> dict:
+    """仅试查现有索引；不用会话、缓存或生成模型。"""
+    _require_upload_course(course_id, db, user)
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="请输入试查问题")
+    docs = dict(db.query(Document.id, Document.filename).filter(
+        Document.course_id == course_id, Document.status == "SUCCESS"
+    ).all())
+    if not docs:
+        return {"hits": [], "has_indexed_documents": False}
+    if _retrieval_preview_slot.locked():
+        raise HTTPException(status_code=429, detail="已有试查正在进行，请稍后重试")
+    async with _retrieval_preview_slot:
+        try:
+            vectors = await embedding_service.aembed_texts([question])
+            if len(vectors) != 1 or not vectors[0]:
+                raise ValueError("missing question embedding")
+            items = await asyncio.to_thread(
+                vector_store.query, course_id, vectors[0], 5,
+                existing_only=True, document_ids=list(docs),
+            )
+            hits = []
+            for item in items[:5]:
+                meta = item.get("metadata") or {}
+                doc_id = meta.get("document_id")
+                snippet = (item.get("text") or "").strip()
+                if meta.get("course_id") != course_id or doc_id not in docs or not snippet:
+                    continue
+                page = meta.get("page")
+                hits.append({"filename": docs[doc_id],
+                             "page": page if type(page) is int and page > 0 else None,
+                             "snippet": snippet[:600]})
+            return {"hits": hits, "has_indexed_documents": True}
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="试查服务暂不可用，请稍后重试") from exc
 
 
 @router.post(

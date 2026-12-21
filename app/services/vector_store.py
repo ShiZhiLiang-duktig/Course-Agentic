@@ -81,13 +81,19 @@ def add_chunks(
         )
 
 
-def query(course_id: int, query_embedding: list[float], top_k: int) -> list[dict[str, Any]]:
+def query(course_id: int, query_embedding: list[float], top_k: int, *, existing_only: bool = False, document_ids: list[int] | None = None) -> list[dict[str, Any]]:
     """在指定课程内检索，并将余弦距离转换为零到一的相似度。"""
-    collection = get_collection()
+    if document_ids is not None and not document_ids:
+        return []
+    collection = (get_client().get_collection(name=settings.chroma_collection)
+                  if existing_only else get_collection())
+    where = {"course_id": int(course_id)}
+    if document_ids is not None:
+        where = {"$and": [where, {"document_id": {"$in": document_ids}}]}
     result = collection.query(
         query_embeddings=[query_embedding],
         n_results=top_k,
-        where={"course_id": int(course_id)},
+        where=where,
         include=["documents", "metadatas", "distances"],
     )
     items: list[dict[str, Any]] = []

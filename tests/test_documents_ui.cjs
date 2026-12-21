@@ -219,3 +219,37 @@ test("PDF preview ignores a replaced file, can retry parse errors, and never sub
   await f.run("checkSelectedPdf()");
   assert.equal(requests,3);
 });
+
+test("teacher retrieval preview retains question on failure, retries, and ignores stale course results", async () => {
+  let n=0, release;
+  const late = new Promise(resolve => release=resolve);
+  const f = fixture(async (url, opts) => {
+    if (url === "/api/courses/2/documents") return Response.json([]);
+    assert.equal(url, "/api/courses/1/documents/retrieval-preview");
+    assert.equal(JSON.parse(opts.body).question,"deadline");
+    if (++n === 1) return Response.json({}, {status:503});
+    if (n === 2) return Response.json({has_indexed_documents:true,hits:[{filename:"syllabus.pdf",page:3,snippet:"<b>Friday</b>"}]});
+    return late;
+  });
+  f.run('state.user={role:"TEACHER",id:7}; state.courses=[{id:1,name:"A",owner_id:7},{id:2,name:"B",owner_id:7}]; $("retrievalQuestion").value="deadline";');
+  await f.run("runRetrievalPreview()");
+  assert.match(f.element("retrievalStatus").textContent,/可重试/);
+  assert.equal(f.element("retrievalQuestion").value,"deadline");
+  await f.run("runRetrievalPreview()");
+  assert.match(f.element("retrievalStatus").textContent,/命中 1 个片段/);
+  const row=f.element("retrievalHits").children[0];
+  assert.match(row.children[0].textContent,/第 3 页/);
+  assert.equal(row.children[1].textContent,"<b>Friday</b>");
+  const stale=f.run("runRetrievalPreview()");
+  await f.run("runRetrievalPreview()");
+  assert.equal(n,3);
+  await f.run("selectCourse(2,false)");
+  release(Response.json({has_indexed_documents:true,hits:[{filename:"old",page:1,snippet:"old"}]}));
+  await stale;
+  assert.equal(f.element("retrievalQuestion").value,"");
+  assert.equal(f.element("retrievalHits").children.length,0);
+  assert.equal(f.element("retrievalStatus").textContent,"");
+  f.run('state.user={role:"STUDENT",id:7}; $("retrievalQuestion").value="deadline";');
+  await f.run("runRetrievalPreview()");
+  assert.equal(n,3);
+});

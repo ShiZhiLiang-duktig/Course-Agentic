@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class CourseCreate(BaseModel):
@@ -50,3 +50,17 @@ class PdfPreviewOut(BaseModel):
     total_pages: int
     text_pages: int
     skipped_ranges: list[tuple[int, int]]
+
+class RetrievalPreviewIn(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+
+
+class RetrievalHitOut(BaseModel):
+    filename: str
+    page: int | None
+    snippet: str
+
+
+class RetrievalPreviewOut(BaseModel):
+    hits: list[RetrievalHitOut]
+    has_indexed_documents: bool

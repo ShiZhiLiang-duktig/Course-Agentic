@@ -2225,3 +2225,11 @@ svg {
 
 .review-practice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .review-practice-start, .review-pending-actions { margin: 8px 0 12px; }
+
+.retrieval-preview { flex: 0 1 auto; min-height: 0; overflow-y: auto; margin-bottom: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 12px; }
+.retrieval-preview summary { cursor: pointer; font-weight: 600; }
+.retrieval-preview form { display: grid; gap: 6px; padding-top: 8px; }
+.retrieval-preview textarea { width: 100%; min-height: 48px; padding: 6px; resize: vertical; font: inherit; border: 1px solid var(--line); border-radius: 4px; }
+.retrieval-preview p { margin: 0; overflow-wrap: anywhere; }
+.retrieval-preview ol { margin: 0; padding-left: 20px; max-height: 210px; overflow-y: auto; }
+.retrieval-preview li { margin-bottom: 8px; overflow-wrap: anywhere; }

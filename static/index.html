@@ -281,6 +281,18 @@
             </button>
           </section>
 
+          <details class="retrieval-preview hidden" id="retrievalPreview">
+            <summary>试查课程资料</summary>
+            <form id="retrievalForm">
+              <label for="retrievalQuestion">示例问题</label>
+              <textarea id="retrievalQuestion" rows="2" maxlength="500" required placeholder="例如：退课截止日是什么时候？"></textarea>
+              <p>只展示最多 5 个检索片段，不生成回答或保存问答。若配置远程向量服务，问题会发送给该服务。</p>
+              <button class="secondary-button upload-button" id="retrievalBtn" type="submit">试查来源</button>
+              <p id="retrievalStatus" role="status"></p>
+              <ol id="retrievalHits" aria-label="检索片段"></ol>
+            </form>
+          </details>
+
           <div class="document-triage hidden" id="documentTriage">
             <label for="documentView">资料筛选</label>
             <select id="documentView" aria-controls="docList">
