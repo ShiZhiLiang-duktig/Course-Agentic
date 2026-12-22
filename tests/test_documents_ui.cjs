@@ -10,7 +10,7 @@ const doc = (status, error_msg = null) => ({
   size: 2032, chunk_count: status === "SUCCESS" ? 8 : 0, status, error_msg,
 });
 
-function fixture(fetch) {
+function fixture(fetch, saved = new Map()) {
   const els = new Map(), timers = new Map(), notifications = [];
   let timerId = 0;
   const element = () => ({
@@ -32,6 +32,7 @@ function fixture(fetch) {
     clearTimeout: (id) => timers.delete(id),
     window: { setTimeout: (cb) => (timers.set(++timerId, cb), timerId) },
     sessionStorage: { getItem: () => null },
+    localStorage: {getItem: key => saved.get(key) ?? null, setItem: (key,value) => saved.set(key,value), removeItem: key => saved.delete(key)},
     document: {
       getElementById: $, querySelectorAll: () => [], createElement: element, addEventListener() {},
       body: element(),
@@ -252,4 +253,24 @@ test("teacher retrieval preview retains question on failure, retries, and ignore
   f.run('state.user={role:"STUDENT",id:7}; $("retrievalQuestion").value="deadline";');
   await f.run("runRetrievalPreview()");
   assert.equal(n,3);
+});
+
+test("saved retrieval check compares document identity and page and stays in its own course", async () => {
+  const saved = new Map();
+  const hit = {document_id:11,filename:"same.pdf",page:3,snippet:"Friday"};
+  let hits = [{...hit,document_id:22}];
+  const f = fixture(async (url,opts) => {
+    assert.equal(url,"/api/courses/1/documents/retrieval-preview");
+    assert.deepEqual(JSON.parse(opts.body),{question:"deadline",expected_document_id:11});
+    return Response.json({has_indexed_documents:true,expected_available:true,hits});
+  },saved);
+  f.run('state.user={role:"TEACHER",id:7}; state.courses=[{id:1,owner_id:7},{id:2,owner_id:7}]; saveRetrievalCheck({question:"deadline",document_id:11,filename:"same.pdf",page:3})');
+  await f.run("runRetrievalPreview(null,readRetrievalCheck())");
+  assert.match(f.element("retrievalStatus").textContent,/未命中/);
+  hits = [hit];
+  await f.run("runRetrievalPreview(null,readRetrievalCheck())");
+  assert.match(f.element("retrievalStatus").textContent,/命中第 1/);
+  assert.equal(f.run("state.currentCourseId=2; readRetrievalCheck()"),null);
+  assert.equal(f.run("state.currentCourseId=1; state.user.id=8; readRetrievalCheck()"),null);
+  assert.equal(saved.size,1);
 });

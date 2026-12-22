@@ -36,7 +36,7 @@ class RetrievalPreviewTest(unittest.IsolatedAsyncioTestCase):
               patch.object(documents.mq_service, "publish_document_task") as publish):
             result = await documents.preview_retrieval(1, self.body, self.db, self.teacher)
         self.assertEqual(result, {"has_indexed_documents": True, "hits": [
-            {"filename": "syllabus.pdf", "page": 3, "snippet": "Deadline Friday"}]})
+            {"document_id": 11, "filename": "syllabus.pdf", "page": 3, "snippet": "Deadline Friday"}]})
         embed.assert_awaited_once_with(["drop deadline"])
         self.assertEqual(collection.query.call_args.kwargs["where"],
                          {"$and": [{"course_id": 1}, {"document_id": {"$in": [11]}}]})
@@ -91,3 +91,20 @@ class RetrievalPreviewRouteTest(unittest.TestCase):
             self.assertEqual(client.post(url, json={"question":"test"}).json(),
                              {"hits": [], "has_indexed_documents": False})
             embed.assert_not_awaited()
+
+class ExpectedDocumentTest(unittest.IsolatedAsyncioTestCase):
+    async def test_unavailable_expected_document_does_not_embed_or_rebind(self):
+        db = Mock()
+        db.get.return_value = SimpleNamespace(owner_id=7)
+        db.query.return_value.filter.return_value.all.return_value = [(22, "same.pdf")]
+        teacher = SimpleNamespace(id=7, role="TEACHER")
+        with patch.object(documents.embedding_service, "aembed_texts", AsyncMock()) as embed:
+            missing = await documents.preview_retrieval(
+                1, RetrievalPreviewIn(question="deadline", expected_document_id=11), db, teacher)
+            self.assertEqual(missing, {"has_indexed_documents": True, "hits": [], "expected_available": False})
+            embed.assert_not_awaited()
+        with (patch.object(documents.embedding_service, "aembed_texts", AsyncMock(return_value=[[.1]])),
+              patch.object(vector_store, "query", return_value=[])):
+            empty = await documents.preview_retrieval(
+                1, RetrievalPreviewIn(question="deadline", expected_document_id=22), db, teacher)
+            self.assertEqual(empty, {"has_indexed_documents": True, "hits": [], "expected_available": True})

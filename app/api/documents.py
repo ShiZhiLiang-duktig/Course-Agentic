@@ -71,7 +71,7 @@ async def preview_pdf_upload(
 _retrieval_preview_slot = asyncio.Semaphore(1)
 
 
-@router.post("/courses/{course_id}/documents/retrieval-preview", response_model=RetrievalPreviewOut)
+@router.post("/courses/{course_id}/documents/retrieval-preview", response_model=RetrievalPreviewOut, response_model_exclude_unset=True)
 async def preview_retrieval(
     course_id: int,
     body: RetrievalPreviewIn,
@@ -86,8 +86,10 @@ async def preview_retrieval(
     docs = dict(db.query(Document.id, Document.filename).filter(
         Document.course_id == course_id, Document.status == "SUCCESS"
     ).all())
-    if not docs:
-        return {"hits": [], "has_indexed_documents": False}
+    expected = ({"expected_available": body.expected_document_id in docs}
+                if body.expected_document_id is not None else {})
+    if not docs or expected.get("expected_available") is False:
+        return {"hits": [], "has_indexed_documents": bool(docs), **expected}
     if _retrieval_preview_slot.locked():
         raise HTTPException(status_code=429, detail="已有试查正在进行，请稍后重试")
     async with _retrieval_preview_slot:
@@ -107,10 +109,10 @@ async def preview_retrieval(
                 if meta.get("course_id") != course_id or doc_id not in docs or not snippet:
                     continue
                 page = meta.get("page")
-                hits.append({"filename": docs[doc_id],
+                hits.append({"document_id": doc_id, "filename": docs[doc_id],
                              "page": page if type(page) is int and page > 0 else None,
                              "snippet": snippet[:600]})
-            return {"hits": hits, "has_indexed_documents": True}
+            return {"hits": hits, "has_indexed_documents": True, **expected}
         except Exception as exc:
             raise HTTPException(status_code=503, detail="试查服务暂不可用，请稍后重试") from exc
 

@@ -2233,3 +2233,6 @@ svg {
 .retrieval-preview p { margin: 0; overflow-wrap: anywhere; }
 .retrieval-preview ol { margin: 0; padding-left: 20px; max-height: 210px; overflow-y: auto; }
 .retrieval-preview li { margin-bottom: 8px; overflow-wrap: anywhere; }
+
+#retrievalSaved { display: grid; gap: 6px; margin-top: 10px; }
+#retrievalSaveStatus { margin-top: 6px; }

@@ -53,9 +53,11 @@ class PdfPreviewOut(BaseModel):
 
 class RetrievalPreviewIn(BaseModel):
     question: str = Field(min_length=1, max_length=500)
+    expected_document_id: int | None = Field(default=None, gt=0)
 
 
 class RetrievalHitOut(BaseModel):
+    document_id: int
     filename: str
     page: int | None
     snippet: str
@@ -64,3 +66,4 @@ class RetrievalHitOut(BaseModel):
 class RetrievalPreviewOut(BaseModel):
     hits: list[RetrievalHitOut]
     has_indexed_documents: bool
+    expected_available: bool | None = None

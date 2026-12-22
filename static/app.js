@@ -317,6 +317,7 @@ async function selectCourse(courseId, closeSidebar = true) {
   }
   state.currentCourseId = Number(course.id);
   $("retrievalPreview").classList.toggle("hidden", !canPreviewRetrieval());
+  renderRetrievalCheck();
   state.sessionId = null;
   resetConversation();
   renderCourses();
@@ -631,12 +632,75 @@ function resetRetrievalPreview() {
   $("retrievalBtn").disabled = false;
   $("retrievalStatus").textContent = "";
   $("retrievalHits").replaceChildren();
+  $("retrievalSaved").replaceChildren();
+  $("retrievalSaveStatus").textContent = "";
 }
 
-async function runRetrievalPreview(event) {
+function retrievalCheckKey() {
+  return `yzh_retrieval_check_v1:${state.user.id}:${state.currentCourseId}`;
+}
+
+function readRetrievalCheck() {
+  const value = JSON.parse(localStorage.getItem(retrievalCheckKey()) ?? "null");
+  if (value === null) return null;
+  if (typeof value.question !== "string" || !value.question.trim() || value.question.length > 500 ||
+      typeof value.filename !== "string" || !value.filename || value.filename.length > 255 ||
+      !Number.isSafeInteger(value.document_id) || value.document_id <= 0 ||
+      !Number.isSafeInteger(value.page) || value.page <= 0) throw new Error("检查题记录无效");
+  return value;
+}
+
+function renderRetrievalCheck() {
+  const panel = $("retrievalSaved");
+  panel.replaceChildren();
+  if (!canPreviewRetrieval()) return;
+  let check;
+  try { check = readRetrievalCheck(); }
+  catch {
+    panel.textContent = "无法读取本浏览器的检查题，原记录未覆盖。";
+    return;
+  }
+  const title = document.createElement("p");
+  title.textContent = check
+    ? `已保存：「${check.question}」→ ${check.filename} 第 ${check.page} 页（仅当前浏览器）`
+    : "可从试查结果选一个有页码的片段，保存为本课程的检查题。请勿保存个人信息。";
+  panel.appendChild(title);
+  if (!check) return;
+  for (const [label, action] of [
+    ["重新检查", () => runRetrievalPreview(null, check)],
+    ["移除检查题", () => {
+      try {
+        localStorage.removeItem(retrievalCheckKey());
+        $("retrievalSaveStatus").textContent = "已移除检查题。";
+        renderRetrievalCheck();
+      } catch { $("retrievalSaveStatus").textContent = "无法移除，原记录未改动。"; }
+    }],
+  ]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary-button";
+    button.textContent = label;
+    button.addEventListener("click", action);
+    panel.appendChild(button);
+  }
+}
+
+function saveRetrievalCheck(check) {
+  try {
+    if (readRetrievalCheck()) {
+      $("retrievalSaveStatus").textContent = "每门课可保存一题。请先移除旧检查题。";
+      return;
+    }
+    localStorage.setItem(retrievalCheckKey(), JSON.stringify(check));
+    $("retrievalSaveStatus").textContent = "已保存检查题。";
+    renderRetrievalCheck();
+  } catch { $("retrievalSaveStatus").textContent = "无法保存检查题，原记录未改动。"; }
+}
+
+async function runRetrievalPreview(event, expected = null) {
   event?.preventDefault();
   if (!canPreviewRetrieval() || state.retrievalController) return;
-  const question = $("retrievalQuestion").value.trim();
+  const question = expected?.question ?? $("retrievalQuestion").value.trim();
   const course = state.currentCourseId;
   if (!question || question.length > 500) {
     $("retrievalStatus").textContent = "请输入 1–500 字的试查问题。";
@@ -651,7 +715,7 @@ async function runRetrievalPreview(event) {
   try {
     const response = await api(`/api/courses/${course}/documents/retrieval-preview`, {
       method: "POST", headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({question}), signal: controller.signal,
+      body: JSON.stringify({question, ...(expected ? {expected_document_id: expected.document_id} : {})}), signal: controller.signal,
     });
     if (!response.ok) throw await responseError(response, "试查失败");
     const result = await response.json();
@@ -660,6 +724,13 @@ async function runRetrievalPreview(event) {
     $("retrievalStatus").textContent = !result.has_indexed_documents ? "还没有已完成索引的资料，请先上传或等待索引。" :
       result.hits.length ? `「${question}」：命中 ${result.hits.length} 个片段，仅供核对，不能保证支持答案。` :
       "未检索到片段，可换个问法再试。";
+    if (expected) {
+      if (typeof result.expected_available !== "boolean") throw new Error("检查结果不完整");
+      const rank = result.hits.findIndex(hit => hit.document_id === expected.document_id && hit.page === expected.page);
+      const outcome = !result.expected_available ? "预期资料已删除或尚未完成索引。" :
+        rank < 0 ? "预期页未命中前 5 个片段。" : `预期页命中第 ${rank+1} 个片段。`;
+      $("retrievalStatus").textContent = `「${question}」· ${expected.filename} 第 ${expected.page} 页：${outcome}`;
+    }
     for (const hit of result.hits) {
       const row = document.createElement("li");
       const title = document.createElement("strong");
@@ -668,6 +739,18 @@ async function runRetrievalPreview(event) {
       excerpt.textContent = hit.snippet;
       row.appendChild(title);
       row.appendChild(excerpt);
+      if (!expected && Number.isSafeInteger(hit.document_id) && hit.document_id > 0 &&
+          Number.isSafeInteger(hit.page) && hit.page > 0) {
+        const save = document.createElement("button");
+        save.type = "button";
+        save.className = "secondary-button";
+        save.textContent = "设为预期页";
+        save.addEventListener("click", () => {
+          if (!canPreviewRetrieval() || state.currentCourseId !== course) return;
+          saveRetrievalCheck({question, document_id:hit.document_id, page:hit.page, filename:hit.filename});
+        });
+        row.appendChild(save);
+      }
       $("retrievalHits").appendChild(row);
     }
   } catch (error) {
