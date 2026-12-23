@@ -1010,7 +1010,11 @@ function readReviewNotes(key) {
   if (!Array.isArray(notes) || !notes.every((note) =>
     note && typeof note.id === "string" && typeof note.question === "string" &&
     typeof note.answer === "string" && Array.isArray(note.sources) &&
-    note.sources.every((source) => source && typeof source.filename === "string")
+    note.sources.every((source) => source && typeof source.filename === "string") &&
+    (note.manual !== true || (note.sources.length === 0 && typeof note.reference === "string" &&
+      note.question.trim() && note.question.length <= REVIEW_MANUAL_LIMITS.question &&
+      note.answer.trim() && note.answer.length <= REVIEW_MANUAL_LIMITS.answer &&
+      note.reference.length <= REVIEW_MANUAL_LIMITS.reference))
   )) throw new Error("Invalid review notebook");
   return notes;
 }
@@ -1047,13 +1051,29 @@ function renderReviewSave(message, key, qaId, question, answer, sources) {
   message.content.appendChild(button);
 }
 
+const REVIEW_MANUAL_LIMITS = { question: 500, answer: 3000, reference: 500 };
 let reviewPractice = null;
+let reviewEditor = null;
 
 function closeReviewNotebook() {
   reviewPractice = null;
+  reviewEditor = null;
   const dialog = $("reviewDialog");
   if (dialog.open) dialog.close();
   $("reviewList").replaceChildren();
+}
+
+function isManualReview(note) {
+  return note.manual === true;
+}
+
+function renderManualReviewReference(note) {
+  const reference = document.createElement("p");
+  reference.className = "review-manual-reference";
+  reference.textContent = note.reference
+    ? "自填参考（未核验）：" + note.reference
+    : "自填参考答案，未附参考资料。";
+  return reference;
 }
 
 function renderReviewSources(sources) {
@@ -1075,6 +1095,88 @@ function reviewAction(label, className, action) {
   button.textContent = label;
   button.addEventListener("click", action);
   return button;
+}
+
+function openReviewEditor(key, note = null) {
+  if (key !== reviewStorageKey() || !$("reviewDialog").open || reviewEditor || reviewPractice) return;
+  if (note && !isManualReview(note)) return;
+  reviewPractice = null;
+  const editor = { key, note };
+  reviewEditor = editor;
+  const list = $("reviewList");
+  const status = $("reviewStatus");
+  list.replaceChildren();
+  status.textContent = note ? "编辑自建复习卡" : "新建复习卡";
+  const form = document.createElement("form");
+  form.className = "review-manual-form";
+  const hint = document.createElement("p");
+  hint.className = "review-local-note";
+  hint.textContent = "填写自己的问题与参考答案，不调用 AI。自填参考不是系统核验的课程引用。";
+  form.appendChild(hint);
+  const field = (name, title, required) => {
+    const label = document.createElement("label");
+    label.textContent = title + " · 最多 " + REVIEW_MANUAL_LIMITS[name] + " 字符";
+    const input = document.createElement("textarea");
+    input.className = "review-manual-" + name;
+    input.required = required;
+    input.maxLength = REVIEW_MANUAL_LIMITS[name];
+    input.rows = name === "answer" ? 4 : 2;
+    input.value = note?.[name] ?? "";
+    label.appendChild(input);
+    form.appendChild(label);
+    return input;
+  };
+  const question = field("question", "问题（必填）", true);
+  const answer = field("answer", "自己的参考答案（必填）", true);
+  const reference = field("reference", "自填参考资料、章节或页码（选填）", false);
+  const isCurrent = () => reviewEditor === editor && key === reviewStorageKey() && $("reviewDialog").open;
+  const actions = document.createElement("div");
+  actions.className = "review-practice-actions";
+  const save = document.createElement("button");
+  save.type = "submit";
+  save.className = "primary-button review-manual-save";
+  save.textContent = "保存复习卡";
+  const cancel = reviewAction("取消", "review-manual-cancel", () => {
+    if (!isCurrent()) return;
+    renderReviewNotebook(key);
+    list.querySelector(".review-manual-add")?.focus();
+  });
+  actions.append(save, cancel);
+  form.appendChild(actions);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!isCurrent()) return;
+    const values = { question: question.value.trim(), answer: answer.value.trim(), reference: reference.value.trim() };
+    if (!values.question || !values.answer || Object.entries(values).some(([name, value]) =>
+      value.length > REVIEW_MANUAL_LIMITS[name])) {
+      status.textContent = "请填写问题和答案，并在字数限制内保存。";
+      return;
+    }
+    try {
+      const notes = readReviewNotes(key);
+      if (note) {
+        const index = notes.findIndex(entry => entry.id === note.id && isManualReview(entry));
+        if (index < 0 || Object.keys(values).some(name => (notes[index][name] ?? "") !== (note[name] ?? ""))) {
+          status.textContent = "这张卡已被移除或修改。请取消后重新打开，当前输入仍保留。";
+          return;
+        }
+        notes[index] = { ...notes[index], ...values };
+      } else {
+        const prefix = "manual:" + Date.now() + ":";
+        let index = 0;
+        while (notes.some(entry => entry.id === prefix + index)) index += 1;
+        notes.unshift({ id: prefix + index, ...values, sources: [], manual: true });
+      }
+      localStorage.setItem(key, JSON.stringify(notes));
+      renderReviewNotebook(key);
+      status.textContent = "已保存复习卡。 " + status.textContent;
+      list.querySelector(".review-manual-add")?.focus();
+    } catch {
+      status.textContent = "无法保存复习卡，请检查浏览器本地存储空间或权限后重试；当前输入仍保留。";
+    }
+  });
+  list.appendChild(form);
+  question.focus();
 }
 
 function saveReviewPending(key, id, pending) {
@@ -1140,13 +1242,13 @@ function renderReviewPractice(session) {
       });
     } else {
       const label = document.createElement("h4");
-      label.textContent = "已收藏的参考答案与来源";
+      label.textContent = isManualReview(note) ? "自己填写的参考答案（未核验）" : "已收藏的参考答案与来源";
       label.tabIndex = -1;
       focusTarget = label;
       const answer = document.createElement("p");
       answer.className = "review-answer";
       answer.textContent = note.answer;
-      card.append(label, answer, renderReviewSources(note.sources));
+      card.append(label, answer, isManualReview(note) ? renderManualReviewReference(note) : renderReviewSources(note.sources));
       const advance = (missed) => {
         if (!saveReviewPending(session.key, note.id, missed)) session.storageFailed = true;
         if (missed) session.missed.push(note);
@@ -1175,7 +1277,7 @@ function renderReviewPractice(session) {
 
 function reviewPracticeCards(notes) {
   return notes.filter(note => note.question.trim() && note.answer.trim() &&
-    note.sources.some(source => source.filename.trim()));
+    (isManualReview(note) || note.sources.some(source => source.filename.trim())));
 }
 
 function downloadPendingReview(key) {
@@ -1196,7 +1298,7 @@ function downloadPendingReview(key) {
   const numbered = (note, index, field) => (index + 1) + ". " + note[field];
   const lines = [
     (currentCourse()?.name || $("currentCourseName").textContent) + " · 待复习题（" + cards.length + "）",
-    "先做题，再对照文末的参考答案。答案与来源为收藏时的快照。",
+    "先做题，再对照文末的参考答案。收藏答案与来源为保存时的快照，自建卡为本人填写、未经核验。",
     "",
     "【题目】",
     cards.map((note, index) => numbered(note, index, "question")).join("\n\n"),
@@ -1204,6 +1306,7 @@ function downloadPendingReview(key) {
     "【参考答案与来源】",
     cards.map((note, index) => [
       numbered(note, index, "answer"),
+      ...(isManualReview(note) ? ["自建卡（未核验）" + (note.reference ? " · 自填参考：" + note.reference : " · 无参考资料")] : []),
       ...note.sources.map((source, ref) => {
         const page = Number.isInteger(source.page) && source.page > 0 ? " · 第 " + source.page + " 页" : " · 无页码";
         return "[" + (ref + 1) + "] " + source.filename + page;
@@ -1233,14 +1336,16 @@ function downloadPendingReview(key) {
 
 function renderReviewNotebook(key) {
   reviewPractice = null;
+  reviewEditor = null;
   const list = $("reviewList");
   list.replaceChildren();
   const status = $("reviewStatus");
   status.textContent = "";
   try {
     const notes = readReviewNotes(key);
+    list.appendChild(reviewAction("新建复习卡", "review-manual-add", () => openReviewEditor(key)));
     if (!notes.length) {
-      status.textContent = "还没有笔记。在一条完整回答下点击「收藏回答」，就能在这里回看。";
+      status.textContent = "还没有笔记。可以自建复习卡，或在一条完整回答下点击「收藏回答」。";
       return;
     }
     status.textContent = `${notes.length} 条笔记`;
@@ -1248,8 +1353,8 @@ function renderReviewNotebook(key) {
     const practiceInfo = document.createElement("p");
     practiceInfo.className = "review-local-note";
     practiceInfo.textContent = eligible.length
-      ? "可用带来源的笔记闭卷自测。参考答案和来源是收藏时的快照，不会重新生成。"
-      : "还没有带来源的笔记可用于闭卷自测。";
+      ? "可用带来源的收藏笔记和自建复习卡闭卷自测。答案不会重新生成。"
+      : "还没有带来源的收藏笔记或自建复习卡可用于闭卷自测。";
     list.appendChild(practiceInfo);
     if (eligible.length) {
       list.appendChild(reviewAction("开始闭卷自测", "review-practice-start",
@@ -1283,14 +1388,23 @@ function renderReviewNotebook(key) {
       const answer = document.createElement("p");
       answer.className = "review-answer";
       answer.textContent = note.answer;
-      item.append(title, answer);
-      if (note.sources.length) item.appendChild(renderReviewSources(note.sources));
+      item.appendChild(title);
+      if (isManualReview(note)) {
+        const badge = document.createElement("p");
+        badge.className = "review-local-note";
+        badge.textContent = "自建复习卡（未核验）";
+        item.append(badge, answer, renderManualReviewReference(note), reviewAction("编辑复习卡", "review-manual-edit",
+          () => openReviewEditor(key, note)));
+      } else {
+        item.appendChild(answer);
+        if (note.sources.length) item.appendChild(renderReviewSources(note.sources));
+      }
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "ghost-button review-remove";
       remove.textContent = "移除笔记";
       remove.addEventListener("click", () => {
-        if (key !== reviewStorageKey()) return;
+        if (key !== reviewStorageKey() || !$("reviewDialog").open || reviewEditor || reviewPractice) return;
         try {
           const remaining = readReviewNotes(key).filter((entry) => entry.id !== note.id);
           if (remaining.length) localStorage.setItem(key, JSON.stringify(remaining));
@@ -1595,7 +1709,6 @@ function bindEvents() {
   $("reviewDialog").addEventListener("close", () => {
     if (!$("reviewDialog").open) closeReviewNotebook();
   });
-  $("reviewDialog").addEventListener("close", () => $("reviewList").replaceChildren());
   $("loginForm").addEventListener("submit", login);
   $("togglePassword").addEventListener("click", () => {
     const password = $("password");

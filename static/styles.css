@@ -2236,3 +2236,10 @@ svg {
 
 #retrievalSaved { display: grid; gap: 6px; margin-top: 10px; }
 #retrievalSaveStatus { margin-top: 6px; }
+
+.review-manual-add { margin: 0 0 12px; }
+.review-manual-form { display: grid; gap: 12px; }
+.review-manual-form label { display: grid; gap: 6px; font-size: 13px; }
+.review-manual-form textarea { width: 100%; padding: 8px; resize: vertical; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
+.review-manual-reference { margin: 6px 0 10px; color: var(--text-soft); white-space: pre-wrap; font-size: 12px; }
+.review-manual-edit { margin-right: 8px; }
