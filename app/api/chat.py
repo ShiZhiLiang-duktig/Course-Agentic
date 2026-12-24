@@ -7,9 +7,10 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
+from datetime import timezone
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -18,7 +19,10 @@ from app.core.config import settings
 from app.db.models import ChatSession, Course, QARecord, User
 from app.db.session import SessionLocal, get_db
 from app.graph import workflow
-from app.schemas.chat import ChatRequest, SessionCreate, SessionOut
+from app.schemas.chat import (
+    ChatRequest, QAHistoryItem, QAHistoryPage, QAHistorySearch, QAHistorySource,
+    SessionCreate, SessionOut,
+)
 from app.services import cache_service, permission_service, session_service
 from app.utils.sse import sse_event
 
@@ -117,6 +121,54 @@ async def list_messages(
         raise HTTPException(status_code=404, detail="会话不存在")
     history = await session_service.get_history(session_id)
     return {"code": 0, "message": "ok", "data": history}
+
+
+@router.post("/courses/{course_id}/qa-history/search", response_model=QAHistoryPage)
+def search_qa_history(
+    course_id: int,
+    body: QAHistorySearch,
+    response: Response,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> QAHistoryPage:
+    """只回看当前账号在仍可访问的课程中完成的问答，不查询缓存或重新生成。"""
+    permission_service.ensure_course_access(db, user, course_id)
+    response.headers["Cache-Control"] = "no-store"
+    query = db.query(QARecord).filter(QARecord.user_id == user.id, QARecord.course_id == course_id)
+    if body.before_id is not None:
+        before_id = int(body.before_id)
+        if before_id > 2**63 - 1:
+            raise HTTPException(status_code=422, detail="分页游标无效")
+        query = query.filter(QARecord.id < before_id)
+    keyword = body.query.strip()
+    if keyword:
+        # 百分号、下划线等按用户输入的字面值匹配，而不是 SQL 通配。
+        query = query.filter(QARecord.question.contains(keyword, autoescape=True))
+    rows = query.order_by(QARecord.id.desc()).limit(11).all()
+
+    def snapshot(row: QARecord) -> QAHistoryItem:
+        sources = []
+        for entry in row.sources_json if isinstance(row.sources_json, list) else []:
+            # 保留每项的位置，使历史答案中的 [n] 与旧来源编号一致。
+            entry = entry if isinstance(entry, dict) else {}
+            filename = entry.get("filename")
+            page = entry.get("page")
+            sources.append(QAHistorySource(
+                filename=filename if isinstance(filename, str) and filename.strip() else "未知来源",
+                page=page if type(page) is int and page > 0 else None,
+            ))
+        created_at = row.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        return QAHistoryItem(
+            id=str(row.id), question=row.question, answer=row.answer, sources=sources,
+            created_at=created_at,
+        )
+
+    return QAHistoryPage(
+        items=[snapshot(row) for row in rows[:10]],
+        next_before_id=str(rows[9].id) if len(rows) > 10 else None,
+    )
 
 
 async def _cached_stream(

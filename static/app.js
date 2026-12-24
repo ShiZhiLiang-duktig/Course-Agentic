@@ -179,6 +179,7 @@ function logout(showMessage = true) {
   resetRetrievalPreview();
   $("retrievalPreview").classList.add("hidden");
   closeReviewNotebook();
+  closeQaHistory();
   clearSelectedFile();
   state.streamController?.abort();
   state.token = "";
@@ -287,6 +288,7 @@ function renderCourses() {
 async function selectCourse(courseId, closeSidebar = true) {
   resetRetrievalPreview();
   closeReviewNotebook();
+  closeQaHistory();
   // 切换课程会开始新的问答范围，并刷新对应资料。
   if (courseId === null || courseId === undefined) {
     clearSelectedFile();
@@ -1435,6 +1437,146 @@ function openReviewNotebook() {
   if (!dialog.open) dialog.showModal();
 }
 
+/** 本人已保存问答记录：在当前账号和课程下分页只读查询。 */
+let qaHistorySession = null;
+
+function closeQaHistory() {
+  qaHistorySession?.controller?.abort();
+  qaHistorySession = null;
+  const dialog = $("qaHistoryDialog");
+  if (dialog.open) dialog.close();
+  $("qaHistoryList").replaceChildren();
+  $("qaHistoryQuery").value = "";
+  $("qaHistoryStatus").textContent = "";
+  $("qaHistoryCourse").textContent = "";
+  $("qaHistoryMore").classList.add("hidden");
+  $("qaHistoryMore").disabled = true;
+}
+
+function historyContextCurrent(session) {
+  return qaHistorySession === session && session.account === state.user?.id &&
+    session.course === state.currentCourseId && $("qaHistoryDialog").open;
+}
+
+function renderQaHistoryItem(record) {
+  const item = document.createElement("details");
+  item.className = "review-note qa-history-note";
+  const title = document.createElement("summary");
+  title.textContent = record.question;
+  const date = document.createElement("p");
+  date.className = "review-local-note";
+  const savedAt = new Date(record.created_at);
+  date.textContent = "记录时间：" + (Number.isNaN(savedAt.getTime()) ? "未知" : savedAt.toLocaleString());
+  const answer = document.createElement("p");
+  answer.className = "review-answer";
+  answer.textContent = record.answer;
+  item.append(title, date, answer);
+  if (record.sources.length) {
+    const label = document.createElement("p");
+    label.className = "review-local-note";
+    label.textContent = "回答时记录的来源（未重新核验）";
+    item.append(label, renderReviewSources(record.sources));
+  } else {
+    const notice = document.createElement("p");
+    notice.className = "review-local-note";
+    notice.textContent = "这条记录未保存可核对的引用来源。";
+    item.appendChild(notice);
+  }
+  return item;
+}
+
+async function loadQaHistory(session, more = false) {
+  if (!historyContextCurrent(session) || (more && (session.controller || !session.next))) return;
+  session.controller?.abort();
+  const controller = new AbortController();
+  session.controller = controller;
+  const current = () => historyContextCurrent(session) && session.controller === controller;
+  const status = $("qaHistoryStatus"), list = $("qaHistoryList"), moreBtn = $("qaHistoryMore");
+  if (!more) {
+    session.next = null;
+    session.count = 0;
+    list.replaceChildren();
+  }
+  moreBtn.classList.add("hidden");
+  moreBtn.disabled = true;
+  status.textContent = more ? "正在加载更多记录…" : "正在查询问答记录…";
+  try {
+    const response = await fetch(`/api/courses/${session.course}/qa-history/search`, {
+      method: "POST",
+      headers: authHeaders({"Content-Type": "application/json"}),
+      body: JSON.stringify({query: session.query, before_id: more ? session.next : null}),
+      signal: controller.signal,
+    });
+    if (!current()) return;
+    if (response.status === 401) {
+      logout(false);
+      return;
+    }
+    if (response.status === 403 || response.status === 404) {
+      session.next = null;
+      session.count = 0;
+      list.replaceChildren();
+      throw new Error("当前账号无法查看本课程问答记录");
+    }
+    if (!response.ok) throw await responseError(response, "无法查询问答记录");
+    const page = await response.json();
+    if (!current()) return;
+    if (!Array.isArray(page.items) || !page.items.every(record => record && typeof record.question === "string" &&
+      typeof record.answer === "string" && Array.isArray(record.sources) &&
+      record.sources.every(source => source && typeof source.filename === "string")) ||
+      !(page.next_before_id === null || typeof page.next_before_id === "string")) {
+      throw new Error("问答记录格式异常");
+    }
+    for (const record of page.items) list.appendChild(renderQaHistoryItem(record));
+    session.count += page.items.length;
+    session.next = page.next_before_id;
+    if (session.count === 0) {
+      status.textContent = session.query ? "没有符合该关键词的记录，可以换个关键词或清空再查询。"
+        : "本课程暂无已保存的问答记录。";
+    } else {
+      status.textContent = "已加载 " + session.count + " 条记录（" + (session.query ? "按已提交的关键词查询" : "全部历史") +
+        "）。" + (session.next ? "可继续查看更多。" : "已到末尾。");
+    }
+  } catch (error) {
+    if (!current()) return;
+    status.textContent = (more ? "无法加载更多：" : "无法查询记录：") + (error.message || "请稍后重试") +
+      (more ? "。保留已有结果，可重试查看更多。" : "。保留查询条件，可再次查询。");
+  } finally {
+    if (current()) {
+      session.controller = null;
+      moreBtn.classList.toggle("hidden", !session.next);
+      moreBtn.disabled = !session.next;
+    }
+  }
+}
+
+function openQaHistory() {
+  if (!state.user?.id || !state.currentCourseId) {
+    showToast("请先选择一门课程");
+    return;
+  }
+  if ($("qaHistoryDialog").open) return;
+  const session = {account: state.user.id, course: state.currentCourseId, query: "", next: null, controller: null};
+  qaHistorySession = session;
+  $("qaHistoryCourse").textContent = currentCourse()?.name || $("currentCourseName").textContent;
+  $("qaHistoryQuery").value = "";
+  $("qaHistoryDialog").showModal();
+  return loadQaHistory(session);
+}
+
+function submitQaHistory(event) {
+  event.preventDefault();
+  const session = qaHistorySession;
+  if (!session || !historyContextCurrent(session)) return;
+  const query = $("qaHistoryQuery").value.trim();
+  if (query.length > 200) {
+    $("qaHistoryStatus").textContent = "关键词最多 200 字符。";
+    return;
+  }
+  session.query = query;
+  return loadQaHistory(session);
+}
+
 /** 将一条完整事件流块解析为事件名和结构化数据。 */
 function parseSseBlock(block) {
   // 事件块由事件名和数据行组成，以空行结束。
@@ -1705,6 +1847,15 @@ async function createCourse(event) {
 /** 绑定登录、导航、上传和问答所需的页面事件。 */
 function bindEvents() {
   $("reviewNotebookBtn").addEventListener("click", openReviewNotebook);
+  $("qaHistoryBtn").addEventListener("click", openQaHistory);
+  $("closeQaHistory").addEventListener("click", closeQaHistory);
+  $("qaHistoryDialog").addEventListener("close", () => {
+    if (!$("qaHistoryDialog").open) closeQaHistory();
+  });
+  $("qaHistoryForm").addEventListener("submit", submitQaHistory);
+  $("qaHistoryMore").addEventListener("click", () => {
+    if (qaHistorySession) return loadQaHistory(qaHistorySession, true);
+  });
   $("closeReviewDialog").addEventListener("click", closeReviewNotebook);
   $("reviewDialog").addEventListener("close", () => {
     if (!$("reviewDialog").open) closeReviewNotebook();

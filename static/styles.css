@@ -2243,3 +2243,10 @@ svg {
 .review-manual-form textarea { width: 100%; padding: 8px; resize: vertical; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
 .review-manual-reference { margin: 6px 0 10px; color: var(--text-soft); white-space: pre-wrap; font-size: 12px; }
 .review-manual-edit { margin-right: 8px; }
+
+.review-entry { display: flex; flex-wrap: wrap; gap: 6px; }
+.qa-history-form { display: grid; gap: 6px; font-size: 13px; }
+.qa-history-form > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.qa-history-form input { flex: 1 1 180px; min-width: 0; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
+.qa-history-note summary { cursor: pointer; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.qa-history-note p { margin-top: 8px; }

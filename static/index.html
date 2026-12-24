@@ -219,6 +219,9 @@
               <button class="ghost-button" id="reviewNotebookBtn" type="button">
                 <i data-lucide="notebook-pen"></i><span>复习笔记本</span>
               </button>
+              <button class="ghost-button" id="qaHistoryBtn" type="button">
+                <i data-lucide="history"></i><span>我的问答记录</span>
+              </button>
             </div>
             <div class="composer-meta">
               <span><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
@@ -368,6 +371,29 @@
       <p class="review-local-note">仅保存在此浏览器，按账号和课程区分，不会跨设备同步。共用设备请谨慎收藏。</p>
       <p id="reviewStatus" role="status"></p>
       <div id="reviewList"></div>
+    </div>
+  </dialog>
+
+  <dialog class="modal review-dialog qa-history-dialog" id="qaHistoryDialog" aria-labelledby="qaHistoryTitle">
+    <div class="modal-card">
+      <div class="modal-heading">
+        <div>
+          <p class="eyebrow" id="qaHistoryCourse"></p>
+          <h2 id="qaHistoryTitle">我的问答记录</h2>
+        </div>
+        <button class="ghost-button" type="button" id="closeQaHistory">关闭</button>
+      </div>
+      <p class="review-local-note">仅查询你本人在本课程已保存的问答。答案及引用是当时的快照，可能不是最新资料；不会重新生成或影响当前对话。</p>
+      <form id="qaHistoryForm" class="qa-history-form">
+        <label for="qaHistoryQuery">按历史问题搜索（可留空）</label>
+        <div>
+          <input type="search" id="qaHistoryQuery" maxlength="200" placeholder="例如：索引、缓存" />
+          <button class="primary-button" type="submit">查询</button>
+        </div>
+      </form>
+      <p id="qaHistoryStatus" class="review-local-note" role="status"></p>
+      <div id="qaHistoryList"></div>
+      <button class="ghost-button hidden" type="button" id="qaHistoryMore" disabled>查看更多（当前查询）</button>
     </div>
   </dialog>
 

@@ -34,3 +34,29 @@ class SourceItem(BaseModel):
     filename: str | None = None
     page: int | None = None
     score: float = 0.0
+
+class QAHistorySearch(BaseModel):
+    """本人历史问答搜索；使用请求正文，避免把问题关键词放入 URL。"""
+    model_config = {"extra": "forbid"}
+
+    query: str = Field(default="", max_length=200)
+    before_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,18}$")
+
+
+class QAHistorySource(BaseModel):
+    """历史引用的原始编号顺序；不承诺文档仍然可用。"""
+    filename: str
+    page: int | None = None
+
+
+class QAHistoryItem(BaseModel):
+    id: str
+    question: str
+    answer: str
+    sources: list[QAHistorySource]
+    created_at: datetime
+
+
+class QAHistoryPage(BaseModel):
+    items: list[QAHistoryItem]
+    next_before_id: str | None = None
