@@ -2250,3 +2250,9 @@ svg {
 .qa-history-form input { flex: 1 1 180px; min-width: 0; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
 .qa-history-note summary { cursor: pointer; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .qa-history-note p { margin-top: 8px; }
+
+.qa-history-review-panel { margin: 12px 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.qa-history-review-panel button { max-width: 100%; white-space: normal; }
+.qa-history-row { margin-bottom: 10px; }
+.qa-history-select { display: flex; align-items: center; gap: 6px; padding: 4px 8px; font-size: 13px; overflow-wrap: anywhere; }
+.qa-history-select input { flex: 0 0 auto; width: auto; }

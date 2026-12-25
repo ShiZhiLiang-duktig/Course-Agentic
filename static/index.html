@@ -392,6 +392,11 @@
         </div>
       </form>
       <p id="qaHistoryStatus" class="review-local-note" role="status"></p>
+      <section class="qa-history-review-panel" aria-label="从历史问答开始复习">
+        <p class="review-local-note">勾选有参考答案及来源的历史记录，可跨「查看更多」选择；重新查询或关闭会清空选择。开始时仅将未收藏的选中记录保存至当前浏览器的课程笔记本，历史来源不会重新核验。</p>
+        <p id="qaHistoryReviewStatus" class="review-local-note" role="status"></p>
+        <button class="primary-button" id="qaHistoryStartReview" type="button" disabled>收藏所选并开始闭卷自测</button>
+      </section>
       <div id="qaHistoryList"></div>
       <button class="ghost-button hidden" type="button" id="qaHistoryMore" disabled>查看更多（当前查询）</button>
     </div>

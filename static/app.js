@@ -1244,7 +1244,8 @@ function renderReviewPractice(session) {
       });
     } else {
       const label = document.createElement("h4");
-      label.textContent = isManualReview(note) ? "自己填写的参考答案（未核验）" : "已收藏的参考答案与来源";
+      label.textContent = isManualReview(note) ? "自己填写的参考答案（未核验）" :
+        note.historical === true ? "历史参考答案与来源（未重新核验）" : "已收藏的参考答案与来源";
       label.tabIndex = -1;
       focusTarget = label;
       const answer = document.createElement("p");
@@ -1308,7 +1309,8 @@ function downloadPendingReview(key) {
     "【参考答案与来源】",
     cards.map((note, index) => [
       numbered(note, index, "answer"),
-      ...(isManualReview(note) ? ["自建卡（未核验）" + (note.reference ? " · 自填参考：" + note.reference : " · 无参考资料")] : []),
+      ...(isManualReview(note) ? ["自建卡（未核验）" + (note.reference ? " · 自填参考：" + note.reference : " · 无参考资料")] :
+        note.historical === true ? ["历史回答与来源（未重新核验）"] : []),
       ...note.sources.map((source, ref) => {
         const page = Number.isInteger(source.page) && source.page > 0 ? " · 第 " + source.page + " 页" : " · 无页码";
         return "[" + (ref + 1) + "] " + source.filename + page;
@@ -1398,6 +1400,12 @@ function renderReviewNotebook(key) {
         item.append(badge, answer, renderManualReviewReference(note), reviewAction("编辑复习卡", "review-manual-edit",
           () => openReviewEditor(key, note)));
       } else {
+        if (note.historical === true) {
+          const badge = document.createElement("p");
+          badge.className = "review-local-note";
+          badge.textContent = "历史回答与来源（未重新核验）";
+          item.appendChild(badge);
+        }
         item.appendChild(answer);
         if (note.sources.length) item.appendChild(renderReviewSources(note.sources));
       }
@@ -1449,6 +1457,8 @@ function closeQaHistory() {
   $("qaHistoryQuery").value = "";
   $("qaHistoryStatus").textContent = "";
   $("qaHistoryCourse").textContent = "";
+  $("qaHistoryReviewStatus").textContent = "";
+  $("qaHistoryStartReview").disabled = true;
   $("qaHistoryMore").classList.add("hidden");
   $("qaHistoryMore").disabled = true;
 }
@@ -1458,7 +1468,55 @@ function historyContextCurrent(session) {
     session.course === state.currentCourseId && $("qaHistoryDialog").open;
 }
 
-function renderQaHistoryItem(record) {
+/** 历史答复是旧快照；按原始字符串 ID 保存，绝不重生成或重新核验。 */
+function historyReviewCard(record) {
+  return {
+    id: record.id, question: record.question, answer: record.answer,
+    sources: record.sources.map(source => ({filename: source.filename, page: source.page ?? null})),
+    historical: true,
+  };
+}
+
+function renderHistoryReviewSelection(session) {
+  if (!historyContextCurrent(session)) return;
+  const status = $("qaHistoryReviewStatus");
+  const count = session.selected.size;
+  $("qaHistoryStartReview").disabled = !count || Boolean(session.controller);
+  const base = "已选 " + count + " 条";
+  try {
+    const saved = new Set(readReviewNotes(reviewStorageKey()).map(note => note.id));
+    const existing = [...session.selected.keys()].filter(id => saved.has(id)).length;
+    status.textContent = base + "（已收藏 " + existing + " 条）";
+  } catch {
+    status.textContent = base + "；暂时无法读取本地笔记，保存时可重试。";
+  }
+}
+
+function startHistoryReview() {
+  const session = qaHistorySession;
+  if (!session || !historyContextCurrent(session) || session.controller || !session.selected.size ||
+      $("reviewDialog").open) return;
+  const key = reviewStorageKey();
+  if (!key) return;
+  const cards = [...session.selected.values()];
+  try {
+    const notes = readReviewNotes(key);
+    const saved = new Set(notes.map(note => note.id));
+    const missing = cards.filter(card => !saved.has(card.id));
+    // 一次写入：失败时不切换视图，不清除选中项，也不覆盖已有卡片或待复习标记。
+    if (missing.length) localStorage.setItem(key, JSON.stringify([...missing, ...notes]));
+  } catch {
+    $("qaHistoryReviewStatus").textContent = "无法保存到本地笔记，请检查存储空间或权限后重试；已选 " +
+      cards.length + " 条仍保留，未开始复习。";
+    return;
+  }
+  closeQaHistory();
+  $("reviewCourseName").textContent = currentCourse()?.name || $("currentCourseName").textContent;
+  $("reviewDialog").showModal();
+  startReviewPractice(key, cards);
+}
+
+function renderQaHistoryItem(record, session) {
   const item = document.createElement("details");
   item.className = "review-note qa-history-note";
   const title = document.createElement("summary");
@@ -1482,7 +1540,30 @@ function renderQaHistoryItem(record) {
     notice.textContent = "这条记录未保存可核对的引用来源。";
     item.appendChild(notice);
   }
-  return item;
+  const row = document.createElement("div");
+  row.className = "qa-history-row";
+  const label = document.createElement("label");
+  label.className = "qa-history-select";
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.className = "qa-history-review-checkbox";
+  const note = historyReviewCard(record);
+  const selectionVersion = session.selectionVersion;
+  checkbox.disabled = !reviewPracticeCards([note]).length;
+  checkbox.checked = session.selected.has(note.id);
+  checkbox.setAttribute("aria-label", "选择复习：" + record.question);
+  checkbox.addEventListener("change", () => {
+    if (!historyContextCurrent(session) || session.selectionVersion !== selectionVersion || checkbox.disabled) return;
+    if (checkbox.checked) session.selected.set(note.id, note);
+    else session.selected.delete(note.id);
+    renderHistoryReviewSelection(session);
+  });
+  label.appendChild(checkbox);
+  const selectText = document.createElement("span");
+  selectText.textContent = checkbox.disabled ? "无可用参考答案或来源" : "选入本轮复习";
+  label.appendChild(selectText);
+  row.append(label, item);
+  return row;
 }
 
 async function loadQaHistory(session, more = false) {
@@ -1495,8 +1576,11 @@ async function loadQaHistory(session, more = false) {
   if (!more) {
     session.next = null;
     session.count = 0;
+    session.selected.clear();
+    session.selectionVersion += 1;
     list.replaceChildren();
   }
+  renderHistoryReviewSelection(session);
   moreBtn.classList.add("hidden");
   moreBtn.disabled = true;
   status.textContent = more ? "正在加载更多记录…" : "正在查询问答记录…";
@@ -1515,19 +1599,22 @@ async function loadQaHistory(session, more = false) {
     if (response.status === 403 || response.status === 404) {
       session.next = null;
       session.count = 0;
+      session.selected.clear();
+      session.selectionVersion += 1;
       list.replaceChildren();
       throw new Error("当前账号无法查看本课程问答记录");
     }
     if (!response.ok) throw await responseError(response, "无法查询问答记录");
     const page = await response.json();
     if (!current()) return;
-    if (!Array.isArray(page.items) || !page.items.every(record => record && typeof record.question === "string" &&
+    if (!Array.isArray(page.items) || !page.items.every(record => record && typeof record.id === "string" && /^[1-9]\d*$/.test(record.id) &&
+      typeof record.question === "string" &&
       typeof record.answer === "string" && Array.isArray(record.sources) &&
       record.sources.every(source => source && typeof source.filename === "string")) ||
       !(page.next_before_id === null || typeof page.next_before_id === "string")) {
       throw new Error("问答记录格式异常");
     }
-    for (const record of page.items) list.appendChild(renderQaHistoryItem(record));
+    for (const record of page.items) list.appendChild(renderQaHistoryItem(record, session));
     session.count += page.items.length;
     session.next = page.next_before_id;
     if (session.count === 0) {
@@ -1544,6 +1631,7 @@ async function loadQaHistory(session, more = false) {
   } finally {
     if (current()) {
       session.controller = null;
+      renderHistoryReviewSelection(session);
       moreBtn.classList.toggle("hidden", !session.next);
       moreBtn.disabled = !session.next;
     }
@@ -1556,7 +1644,7 @@ function openQaHistory() {
     return;
   }
   if ($("qaHistoryDialog").open) return;
-  const session = {account: state.user.id, course: state.currentCourseId, query: "", next: null, controller: null};
+  const session = {account: state.user.id, course: state.currentCourseId, query: "", next: null, controller: null, selected: new Map(), selectionVersion: 0};
   qaHistorySession = session;
   $("qaHistoryCourse").textContent = currentCourse()?.name || $("currentCourseName").textContent;
   $("qaHistoryQuery").value = "";
@@ -1853,6 +1941,7 @@ function bindEvents() {
     if (!$("qaHistoryDialog").open) closeQaHistory();
   });
   $("qaHistoryForm").addEventListener("submit", submitQaHistory);
+  $("qaHistoryStartReview").addEventListener("click", startHistoryReview);
   $("qaHistoryMore").addEventListener("click", () => {
     if (qaHistorySession) return loadQaHistory(qaHistorySession, true);
   });
