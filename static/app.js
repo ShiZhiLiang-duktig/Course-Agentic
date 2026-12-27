@@ -1007,12 +1007,37 @@ function reviewStorageKey() {
   return account && course ? `yzh_review_v1:${account}:${course}` : null;
 }
 
+// Local calendar dates, not UTC timestamps: adding days must survive DST/year boundaries.
+const REVIEW_INTERVALS = [1, 3, 7, 14, 30];
+
+function reviewDate(offset = 0, now = new Date()) {
+  const date = new Date(0);
+  date.setUTCFullYear(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
+function validReviewSchedule(schedule) {
+  if (!schedule || !Number.isInteger(schedule.level) || schedule.level < 0 ||
+      schedule.level >= REVIEW_INTERVALS.length || typeof schedule.due !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(schedule.due)) return false;
+  const date = new Date(schedule.due + "T00:00:00Z");
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === schedule.due;
+}
+
+function sameScheduledCard(a, b) {
+  return a && a.id === b.id && a.question === b.question && a.answer === b.answer &&
+    a.reference === b.reference && a.manual === b.manual &&
+    JSON.stringify(a.sources) === JSON.stringify(b.sources) &&
+    JSON.stringify(a.schedule) === JSON.stringify(b.schedule);
+}
+
 function readReviewNotes(key) {
   const notes = JSON.parse(localStorage.getItem(key) ?? "[]");
   if (!Array.isArray(notes) || !notes.every((note) =>
     note && typeof note.id === "string" && typeof note.question === "string" &&
     typeof note.answer === "string" && Array.isArray(note.sources) &&
     note.sources.every((source) => source && typeof source.filename === "string") &&
+    (note.schedule === undefined || validReviewSchedule(note.schedule)) &&
     (note.manual !== true || (note.sources.length === 0 && typeof note.reference === "string" &&
       note.question.trim() && note.question.length <= REVIEW_MANUAL_LIMITS.question &&
       note.answer.trim() && note.answer.length <= REVIEW_MANUAL_LIMITS.answer &&
@@ -1163,6 +1188,9 @@ function openReviewEditor(key, note = null) {
           return;
         }
         notes[index] = { ...notes[index], ...values };
+        if (notes[index].schedule && Object.keys(values).some(name => values[name] !== note[name])) {
+          notes[index].schedule = { level: 0, due: reviewDate() };
+        }
       } else {
         const prefix = "manual:" + Date.now() + ":";
         let index = 0;
@@ -1196,9 +1224,57 @@ function saveReviewPending(key, id, pending) {
   }
 }
 
-function startReviewPractice(key, cards, storageFailed = false) {
+function scheduleReviewCard(key, snapshot) {
+  if (key !== reviewStorageKey() || !$("reviewDialog").open || reviewEditor || reviewPractice) return;
+  try {
+    const notes = readReviewNotes(key);
+    const note = notes.find(entry => entry.id === snapshot.id);
+    if (!sameScheduledCard(note, snapshot)) throw new Error("Changed card");
+    if (note.schedule) delete note.schedule;
+    else note.schedule = { level: 0, due: reviewDate() };
+    localStorage.setItem(key, JSON.stringify(notes));
+    renderReviewNotebook(key);
+    $("reviewStatus").textContent = (note.schedule ? "已加入间隔复习。 " : "已退出间隔复习。 ") + $("reviewStatus").textContent;
+  } catch {
+    $("reviewStatus").textContent = "无法更新计划，请确认笔记未变更且浏览器存储可用，然后重试。";
+  }
+}
+
+function startScheduledReview(key) {
+  if (key !== reviewStorageKey() || !$("reviewDialog").open || reviewEditor || reviewPractice) return;
+  try {
+    const today = reviewDate();
+    const due = reviewPracticeCards(readReviewNotes(key)).filter(note => note.schedule?.due <= today)
+      .sort((a, b) => a.schedule.due.localeCompare(b.schedule.due));
+    if (!due.length) {
+      renderReviewNotebook(key);
+      $("reviewStatus").textContent = "暂无到期题。";
+      return;
+    }
+    startReviewPractice(key, due, false, true);
+  } catch {
+    $("reviewStatus").textContent = "无法读取复习计划，请检查浏览器存储后重试。";
+  }
+}
+
+function saveScheduledResult(key, snapshot, missed) {
+  if (key !== reviewStorageKey()) return false;
+  try {
+    const notes = readReviewNotes(key);
+    const note = notes.find(entry => entry.id === snapshot.id);
+    if (!sameScheduledCard(note, snapshot) || !note.schedule || note.schedule.due > reviewDate()) return false;
+    const level = missed ? 0 : Math.min(note.schedule.level + 1, REVIEW_INTERVALS.length - 1);
+    note.schedule = { level, due: reviewDate(missed ? 1 : REVIEW_INTERVALS[note.schedule.level]) };
+    if (missed) note.pending = true;
+    else delete note.pending;
+    localStorage.setItem(key, JSON.stringify(notes));
+    return true;
+  } catch { return false; }
+}
+
+function startReviewPractice(key, cards, storageFailed = false, scheduled = false) {
   if (!cards.length || key !== reviewStorageKey() || !$("reviewDialog").open) return;
-  reviewPractice = { key, cards, index: 0, missed: [], revealed: false, storageFailed };
+  reviewPractice = { key, cards, index: 0, missed: [], revealed: false, storageFailed, scheduled };
   renderReviewPractice(reviewPractice);
 }
 
@@ -1230,12 +1306,14 @@ function renderReviewPractice(session) {
     status.textContent = "本轮自测结束";
     heading.textContent = "记住 " + (session.cards.length - session.missed.length) + " 题，待复习 " + session.missed.length + " 题";
     const notice = document.createElement("p");
-    notice.textContent = "结果来自你的自评。标为待复习的题可下次继续练。";
+    notice.textContent = session.scheduled
+      ? "已保存本轮自评和下次复习日期。到期后可从笔记本继续。"
+      : "结果来自你的自评。标为待复习的题可下次继续练。";
     card.appendChild(notice);
-    if (session.missed.length) addAction("只重练待复习题", "review-practice-repeat",
+    if (!session.scheduled && session.missed.length) addAction("只重练待复习题", "review-practice-repeat",
       () => startReviewPractice(session.key, session.missed, session.storageFailed));
   } else {
-    status.textContent = "闭卷自测：第 " + (session.index + 1) + " / " + session.cards.length + " 题";
+    status.textContent = (session.scheduled ? "到期复习：第 " : "闭卷自测：第 ") + (session.index + 1) + " / " + session.cards.length + " 题";
     heading.textContent = note.question;
     if (!session.revealed) {
       addAction("查看参考答案", "review-practice-reveal", () => {
@@ -1253,7 +1331,12 @@ function renderReviewPractice(session) {
       answer.textContent = note.answer;
       card.append(label, answer, isManualReview(note) ? renderManualReviewReference(note) : renderReviewSources(note.sources));
       const advance = (missed) => {
-        if (!saveReviewPending(session.key, note.id, missed)) session.storageFailed = true;
+        if (session.scheduled) {
+          if (!saveScheduledResult(session.key, note, missed)) {
+            status.textContent = "未保存此次自评。请重试；若卡片已变更，请返回笔记本重新开始。";
+            return;
+          }
+        } else if (!saveReviewPending(session.key, note.id, missed)) session.storageFailed = true;
         if (missed) session.missed.push(note);
         session.index += 1;
         session.revealed = false;
@@ -1384,6 +1467,23 @@ function renderReviewNotebook(key) {
         list.appendChild(actions);
       }
     }
+    if (eligible.length) {
+      const scheduled = eligible.filter(note => note.schedule);
+      const due = scheduled.filter(note => note.schedule.due <= reviewDate());
+      const info = document.createElement("p");
+      info.className = "review-local-note review-schedule-info";
+      info.textContent = "间隔复习（自评）：已加入 " + scheduled.length + " 题，到期 " + due.length +
+        " 题。记住后按 1、3、7、14、30 天延长；待复习则明天重练。仅参与到期复习时更新日期。";
+      list.appendChild(info);
+      if (due.length) list.appendChild(reviewAction("开始到期复习（" + due.length + "）", "review-schedule-start",
+        () => startScheduledReview(key)));
+      else if (scheduled.length) {
+        const next = document.createElement("p");
+        next.className = "review-local-note";
+        next.textContent = "暂无到期题，下次：" + scheduled.map(note => note.schedule.due).sort()[0];
+        list.appendChild(next);
+      }
+    }
     for (const note of notes) {
       const item = document.createElement("article");
       item.className = "review-note";
@@ -1408,6 +1508,17 @@ function renderReviewNotebook(key) {
         }
         item.appendChild(answer);
         if (note.sources.length) item.appendChild(renderReviewSources(note.sources));
+      }
+      if (eligible.includes(note)) {
+        if (note.schedule) {
+          const due = document.createElement("p");
+          due.className = "review-local-note review-schedule-due";
+          due.textContent = "下次间隔复习：" + note.schedule.due;
+          item.appendChild(due);
+        }
+        item.appendChild(reviewAction(note.schedule ? "退出间隔复习" : "加入间隔复习",
+          note.schedule ? "review-schedule-remove" : "review-schedule-add",
+          () => scheduleReviewCard(key, note)));
       }
       const remove = document.createElement("button");
       remove.type = "button";
