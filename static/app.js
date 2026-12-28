@@ -6,6 +6,7 @@ const state = {
   token: sessionStorage.getItem("yzh_token") || "",
   user: readStoredUser(),
   courses: [],
+  courseLoadId: 0,
   currentCourseId: null,
   sessionId: null,
   documents: [],
@@ -62,11 +63,12 @@ function authHeaders(extra = {}) {
 
 /** 携带认证信息调用接口，并处理登录失效。 */
 async function api(path, options = {}) {
+  const token = state.token;
   const response = await fetch(path, {
     ...options,
     headers: authHeaders(options.headers || {}),
   });
-  if (response.status === 401) {
+  if (response.status === 401 && state.token === token) {
     logout(false);
   }
   return response;
@@ -156,6 +158,7 @@ function setLoggedInView() {
   document.querySelectorAll(".teacher-only").forEach((element) => {
     element.classList.toggle("hidden", !isTeacher());
   });
+  renderCourseControls();
 }
 
 /** 隐藏工作区并返回登录页面。 */
@@ -176,6 +179,10 @@ function saveSession() {
 
 /** 中止活动流、清理本地状态并返回登录页面。 */
 function logout(showMessage = true) {
+  closeCourseRoster();
+  state.courseLoadId += 1;
+  $("refreshCoursesBtn").disabled = false;
+  $("courseRosterBtn").classList.add("hidden");
   resetRetrievalPreview();
   $("retrievalPreview").classList.add("hidden");
   closeReviewNotebook();
@@ -191,7 +198,14 @@ function logout(showMessage = true) {
   state.documentsLoaded = false;
   state.documentView = "all";
   state.documentViewCourse = null;
+  state.documentLoadId += 1;
+  state.documentReindexing.clear();
   clearTimeout(state.pollingTimer);
+  resetConversation();
+  renderCourses();
+  renderDocuments();
+  $("currentCourseName").textContent = "选择一门课程";
+  $("breadcrumbCourse").textContent = "未选择";
   sessionStorage.removeItem("yzh_token");
   sessionStorage.removeItem("yzh_user");
   document.title = "砚知 · 课程知识工作台";
@@ -240,17 +254,30 @@ async function login(event) {
 
 /** 获取可见课程，并选择指定或第一门课程。 */
 async function loadCourses(preferredCourseId = null) {
+  const loadId = ++state.courseLoadId;
+  const token = state.token;
+  const stillCurrent = () => loadId === state.courseLoadId && token === state.token;
+  $("refreshCoursesBtn").disabled = true;
   try {
     const response = await api("/api/courses");
     if (!response.ok) throw await responseError(response, "课程加载失败");
-    state.courses = await response.json();
-    state.currentCourseId =
-      preferredCourseId ||
-      (currentCourse()?.id ?? state.courses[0]?.id ?? null);
-    renderCourses();
-    await selectCourse(state.currentCourseId, false);
+    const courses = await response.json();
+    if (!stillCurrent()) return;
+    const previous = state.currentCourseId;
+    state.courses = courses;
+    const preferred = courses.find(course => Number(course.id) === Number(preferredCourseId));
+    const selected = preferred?.id ?? currentCourse()?.id ?? courses[0]?.id ?? null;
+    if (selected !== null && previous !== null && Number(selected) === Number(previous)) {
+      renderCourses();
+      renderCourseControls();
+    } else {
+      await selectCourse(selected, false);
+      if (stillCurrent()) renderCourses();
+    }
   } catch (error) {
-    showToast(error.message, "error");
+    if (stillCurrent()) showToast(error.message, "error");
+  } finally {
+    if (stillCurrent()) $("refreshCoursesBtn").disabled = false;
   }
 }
 
@@ -261,7 +288,9 @@ function renderCourses() {
   if (!state.courses.length) {
     const empty = document.createElement("div");
     empty.className = "sidebar-note";
-    empty.innerHTML = "<i data-lucide=\"book-dashed\"></i><div><strong>暂无课程</strong><span>创建课程后开始导入资料</span></div>";
+    empty.innerHTML = isTeacher()
+      ? '<i data-lucide="book-dashed"></i><div><strong>暂无课程</strong><span>创建课程后开始导入资料</span></div>'
+      : '<i data-lucide="book-dashed"></i><div><strong>尚未加入课程</strong><span>请联系课程教师添加你的完整用户名，然后刷新课程</span></div>';
     list.appendChild(empty);
     refreshIcons();
     return;
@@ -286,6 +315,7 @@ function renderCourses() {
 
 /** 选择课程，重置问答范围并刷新资料。 */
 async function selectCourse(courseId, closeSidebar = true) {
+  closeCourseRoster();
   resetRetrievalPreview();
   closeReviewNotebook();
   closeQaHistory();
@@ -293,6 +323,8 @@ async function selectCourse(courseId, closeSidebar = true) {
   if (courseId === null || courseId === undefined) {
     clearSelectedFile();
     state.currentCourseId = null;
+    renderCourseControls();
+    resetConversation();
     $("retrievalPreview").classList.add("hidden");
     clearDocumentPolling();
     state.documentLoadId += 1;
@@ -318,6 +350,7 @@ async function selectCourse(courseId, closeSidebar = true) {
     renderDocuments();
   }
   state.currentCourseId = Number(course.id);
+  renderCourseControls();
   $("retrievalPreview").classList.toggle("hidden", !canPreviewRetrieval());
   renderRetrievalCheck();
   state.sessionId = null;
@@ -472,7 +505,7 @@ function renderDocuments() {
         : "未能完成索引，可以重新提交已保存的文件。";
     const coverage = teacher && doc.file_type === "pdf" && doc.status === "SUCCESS"
       ? pdfCoverageLabel(pageCoverage) : "";
-    const actions = isTeacher()
+    const actions = canPreviewRetrieval()
       ? `<div class="document-actions">
           ${failed ? "" : `<button class="icon-button" type="button" data-doc-action="reindex" title="重新索引"
             aria-label="重新索引" ${inProgress || submitting ? "disabled" : ""}>
@@ -483,7 +516,7 @@ function renderDocuments() {
           </button>
         </div>`
       : "";
-    const retry = failed && isTeacher()
+    const retry = failed && canPreviewRetrieval()
       ? `<button class="secondary-button document-retry" type="button" data-doc-action="reindex"
           ${submitting ? "disabled" : ""}>${submitting ? "正在提交…" : "重新索引"}</button>`
       : "";
@@ -539,7 +572,7 @@ function updateIndexStatus(documents) {
 
 /** 对资料面板中的文档执行重新索引或删除。 */
 async function changeDocument(documentId, action) {
-  if (!isTeacher()) return;
+  if (!canPreviewRetrieval()) return;
   if (action === "delete") {
     const confirmed = window.confirm("确定删除这份资料及其索引吗？此操作无法撤销。");
     if (!confirmed) return;
@@ -624,6 +657,116 @@ function canPreviewRetrieval() {
   const course = currentCourse();
   return Boolean(course && isTeacher() &&
     (state.user.role === "ADMIN" || Number(course.owner_id) === Number(state.user.id)));
+}
+
+function renderCourseControls() {
+  const manages = canPreviewRetrieval();
+  $("courseRosterBtn").classList.toggle("hidden", !manages);
+  $("uploadSection").classList.toggle("hidden", !manages);
+  if (!manages) closeCourseRoster();
+}
+
+let rosterSession = null;
+
+function closeCourseRoster() {
+  rosterSession?.controller?.abort();
+  rosterSession = null;
+  const dialog = $("courseRosterDialog");
+  if (dialog.open) dialog.close();
+  $("rosterList").replaceChildren();
+  $("rosterCourseName").textContent = "";
+  $("rosterUsername").value = "";
+  $("rosterAddStatus").textContent = "";
+  $("rosterStatus").textContent = "";
+}
+
+function rosterCurrent(session) {
+  return rosterSession === session && state.token === session.token &&
+    state.currentCourseId === session.course && canPreviewRetrieval() &&
+    $("courseRosterDialog").open;
+}
+
+function rosterBusy(busy) {
+  $("rosterUsername").disabled = busy;
+  $("rosterAddBtn").disabled = busy;
+  $("rosterRefreshBtn").disabled = busy;
+}
+
+async function loadRoster(session) {
+  if (!rosterCurrent(session) || session.controller) return;
+  const controller = new AbortController();
+  session.controller = controller;
+  rosterBusy(true);
+  $("rosterList").replaceChildren();
+  $("rosterStatus").textContent = "正在加载名单…";
+  try {
+    const response = await api(`/api/courses/${session.course}/students`, {signal: controller.signal, cache: "no-store"});
+    if (!response.ok) throw await responseError(response, "名单加载失败");
+    const entries = await response.json();
+    if (!rosterCurrent(session)) return;
+    for (const student of entries) {
+      const item = document.createElement("li");
+      item.textContent = student.username;
+      $("rosterList").appendChild(item);
+    }
+    $("rosterStatus").textContent = entries.length ? `已加入 ${entries.length} 名学生` : "暂无学生，请添加已有学生账号。";
+  } catch (error) {
+    if (rosterCurrent(session)) $("rosterStatus").textContent = error.message + "。请点击刷新名单重试。";
+  } finally {
+    if (rosterCurrent(session)) {
+      session.controller = null;
+      rosterBusy(false);
+    }
+  }
+}
+
+function openCourseRoster() {
+  if (!canPreviewRetrieval()) return;
+  closeCourseRoster();
+  const session = { token: state.token, course: state.currentCourseId, controller: null };
+  rosterSession = session;
+  $("rosterCourseName").textContent = courseLabel(currentCourse().name);
+  $("courseRosterDialog").showModal();
+  return loadRoster(session);
+}
+
+async function submitRosterStudent(event) {
+  event.preventDefault();
+  const session = rosterSession;
+  if (!session || !rosterCurrent(session) || session.controller) return;
+  const username = $("rosterUsername").value;
+  if (!username.trim() || username.length > 50) {
+    $("rosterAddStatus").textContent = "请输入完整学生用户名。";
+    return;
+  }
+  const controller = new AbortController();
+  session.controller = controller;
+  rosterBusy(true);
+  $("rosterAddStatus").textContent = "正在添加…";
+  let added = false;
+  try {
+    const response = await api(`/api/courses/${session.course}/students`, {
+      method: "POST", signal: controller.signal,
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({username}),
+    });
+    if (!response.ok) throw await responseError(response, "添加失败");
+    const result = await response.json();
+    if (!rosterCurrent(session)) return;
+    $("rosterAddStatus").textContent = result.added
+      ? `已将 ${result.username} 加入本课程。`
+      : `${result.username} 已在本课程中，无需重复添加。`;
+    $("rosterUsername").value = "";
+    added = true;
+  } catch (error) {
+    if (rosterCurrent(session)) $("rosterAddStatus").textContent = error.message + "。输入已保留，可重试。";
+  } finally {
+    if (rosterCurrent(session)) {
+      session.controller = null;
+      rosterBusy(false);
+    }
+  }
+  if (added && rosterCurrent(session)) await loadRoster(session);
 }
 
 function resetRetrievalPreview() {
@@ -2089,6 +2232,16 @@ function bindEvents() {
     if (button && item) changeDocument(item.dataset.documentId, button.dataset.docAction);
   });
 
+  $("refreshCoursesBtn").addEventListener("click", () => loadCourses());
+  $("courseRosterBtn").addEventListener("click", openCourseRoster);
+  $("closeRosterBtn").addEventListener("click", closeCourseRoster);
+  $("courseRosterDialog").addEventListener("close", () => {
+    if (!$("courseRosterDialog").open) closeCourseRoster();
+  });
+  $("rosterForm").addEventListener("submit", submitRosterStudent);
+  $("rosterRefreshBtn").addEventListener("click", () => {
+    if (rosterSession) return loadRoster(rosterSession);
+  });
   $("openCourseModal").addEventListener("click", openCourseModal);
   $("newCourseBtn").addEventListener("click", openCourseModal);
   $("closeCourseModal").addEventListener("click", closeCourseModal);

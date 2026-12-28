@@ -2,6 +2,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from pypdf import PdfWriter
@@ -10,7 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.api.documents import list_documents
-from app.db.models import Document, DocumentPdfCoverage
+from app.db.models import Course, CourseMember, Document, DocumentPdfCoverage
 from app.schemas.document import DocumentOut
 from app.services import ingest_service as worker
 
@@ -42,9 +43,12 @@ class PdfCoverageTest(unittest.IsolatedAsyncioTestCase):
         self.path = Path(tmp.name) / "fixture.pdf"
         self.engine = create_engine(f"sqlite:///{tmp.name}/fixture.sqlite")
         self.addCleanup(self.engine.dispose)
+        Course.__table__.create(self.engine)
+        CourseMember.__table__.create(self.engine)
         Document.__table__.create(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
         with self.sessions() as db:
+            db.add(Course(id=1, owner_id=3, name="Fixture"))
             db.add(Document(id=1, course_id=1, filename="fixture.pdf", file_type="pdf",
                             md5="0"*32, storage_path=str(self.path), created_by=3, status="SUCCESS"))
             db.commit()
@@ -54,7 +58,7 @@ class PdfCoverageTest(unittest.IsolatedAsyncioTestCase):
 
     def status(self):
         with self.sessions() as db:
-            docs = list_documents(1, db, None)
+            docs = list_documents(1, db, SimpleNamespace(id=3, role="TEACHER"))
             return DocumentOut.model_validate(docs[0]).model_dump(mode="json")
 
     def queue(self, file_type="pdf"):

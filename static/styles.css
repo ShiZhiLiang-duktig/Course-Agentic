@@ -2256,3 +2256,10 @@ svg {
 .qa-history-row { margin-bottom: 10px; }
 .qa-history-select { display: flex; align-items: center; gap: 6px; padding: 4px 8px; font-size: 13px; overflow-wrap: anywhere; }
 .qa-history-select input { flex: 0 0 auto; width: auto; }
+
+
+.roster-form { display: grid; gap: 8px; }
+.roster-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.roster-list { list-style: none; margin: 0; padding: 0; }
+.roster-list li { padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#courseRosterDialog .modal-heading { overflow-wrap: anywhere; }

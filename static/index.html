@@ -122,6 +122,12 @@
           </button>
         </div>
         <nav class="course-list" id="courseList" aria-label="课程列表"></nav>
+        <button class="new-course-button" id="refreshCoursesBtn" type="button">
+          <i data-lucide="refresh-cw"></i><span>刷新课程</span>
+        </button>
+        <button class="new-course-button hidden" id="courseRosterBtn" type="button">
+          <i data-lucide="users"></i><span>课程学生名单</span>
+        </button>
         <button class="new-course-button teacher-only hidden" id="newCourseBtn" type="button">
           <i data-lucide="plus"></i>
           <span>新建课程</span>
@@ -357,6 +363,35 @@
         </button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="modal review-dialog" id="courseRosterDialog" aria-labelledby="rosterTitle">
+    <div class="modal-card">
+      <div class="modal-heading">
+        <div>
+          <p class="eyebrow" id="rosterCourseName"></p>
+          <h2 id="rosterTitle">课程学生名单</h2>
+        </div>
+        <button class="ghost-button" type="button" id="closeRosterBtn">关闭</button>
+      </div>
+      <p class="review-local-note">添加已有学生账号后，该学生可以访问本课程资料和问答。不会创建新账号，也不会展示学生的私人问答。</p>
+      <form class="roster-form" id="rosterForm">
+        <label class="field" for="rosterUsername">
+          <span class="field-label">完整学生用户名（区分大小写）</span>
+          <span class="field-control">
+            <input id="rosterUsername" type="text" maxlength="50" required autocomplete="off" />
+          </span>
+        </label>
+        <button type="submit" class="primary-button" id="rosterAddBtn">确认加入本课程</button>
+      </form>
+      <p class="review-local-note" role="status" id="rosterAddStatus"></p>
+      <div class="roster-toolbar">
+        <strong>已加入的学生</strong>
+        <button class="secondary-button" type="button" id="rosterRefreshBtn">刷新名单</button>
+      </div>
+      <p class="review-local-note" role="status" id="rosterStatus"></p>
+      <ul id="rosterList" class="roster-list"></ul>
+    </div>
   </dialog>
 
   <dialog class="modal review-dialog" id="reviewDialog" aria-labelledby="reviewDialogTitle">

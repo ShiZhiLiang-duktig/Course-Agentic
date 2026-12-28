@@ -67,3 +67,17 @@ class RetrievalPreviewOut(BaseModel):
     hits: list[RetrievalHitOut]
     has_indexed_documents: bool
     expected_available: bool | None = None
+
+
+class StudentEnrollmentIn(BaseModel):
+    username: str = Field(min_length=1, max_length=50)
+
+    model_config = {"extra": "forbid"}
+
+
+class StudentRosterEntry(BaseModel):
+    username: str
+
+
+class StudentEnrollmentOut(StudentRosterEntry):
+    added: bool

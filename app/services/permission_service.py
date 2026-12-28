@@ -83,3 +83,13 @@ def require_course_manager(db: Session, user: User, course_id: int) -> Course:
 def ensure_document_access(db: Session, user: User, course_id: int) -> Course:
     """文档状态查询的权限入口，与课程读权限保持一致。"""
     return ensure_course_access(db, user, course_id)
+
+
+def require_course_owner(db: Session, user: User, course_id: int) -> Course:
+    """管理名单和原件写操作仅限创建者、管理员，不授权协同教师。"""
+    course = db.get(Course, course_id)
+    if course is None:
+        raise HTTPException(status_code=404, detail="课程不存在")
+    if user.role != "ADMIN" and (user.role != "TEACHER" or course.owner_id != user.id):
+        raise HTTPException(status_code=403, detail="需要课程创建者或管理员权限")
+    return course

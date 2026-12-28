@@ -40,7 +40,8 @@ function fixture(fetch, saved = new Map()) {
     recordToast: (message) => notifications.push(message),
   });
   vm.runInContext(app + `
-    state.user = { role: "TEACHER" };
+    state.user = { role: "TEACHER", id: 7 };
+    state.courses = [{id: 1, owner_id: 7}, {id: 2, owner_id: 7}];
     state.currentCourseId = 1;
     showToast = recordToast;
   `, context);
@@ -183,7 +184,7 @@ test("document triage does not leak a filter to another course or a student", as
   await f.run('loadDocuments();');
   f.run('setDocumentView("failed")');
   assert.equal(f.rows(),"");
-  await f.run('state.courses=[{id:1,name:"旧课"},{id:2,name:"新课"}]; selectCourse(2,false);');
+  await f.run('state.courses=[{id:1,name:"旧课",owner_id:7},{id:2,name:"新课",owner_id:7}]; selectCourse(2,false);');
   assert.match(f.rows(),/新课\.pdf/);
   assert.equal(f.element("documentView").value,"all");
   f.run('state.user={role:"STUDENT"}; setDocumentView("failed"); renderDocuments()');

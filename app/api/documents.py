@@ -18,6 +18,7 @@ from app.schemas.document import DocumentOut, PdfPreviewOut, RetrievalPreviewIn,
 from app.services import cache_service, mq_service, vector_store
 from app.services.embedding_service import embedding_service
 from app.services.ingest_service import PdfPreviewLimit, preview_pdf
+from app.services.permission_service import ensure_document_access, require_course_owner
 from app.utils.files import save_upload
 
 logger = logging.getLogger(__name__)
@@ -178,10 +179,10 @@ def get_document(
     user: User = Depends(get_current_user),
 ) -> Document:
     """返回文档当前处理状态，供前端轮询。"""
-    # 当前只校验登录状态，严格课程成员权限仍待完善。
     doc = db.get(Document, document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="文档不存在")
+    ensure_document_access(db, user, doc.course_id)
     return doc
 
 
@@ -192,7 +193,7 @@ def list_documents(
     user: User = Depends(get_current_user),
 ) -> list[Document]:
     """按时间倒序返回课程文档列表。"""
-    # 当前接口校验登录状态，但尚未强制校验课程成员关系。
+    ensure_document_access(db, user, course_id)
     return (
         db.query(Document)
         .options(selectinload(Document.pdf_coverage_record))
@@ -263,6 +264,7 @@ async def delete_document(
     doc = db.get(Document, document_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="文档不存在")
+    require_course_owner(db, user, doc.course_id)
     try:
         # 向量数据库和关系型数据库无法共享事务，因此采用尽力删除并记录日志。
         await asyncio.to_thread(vector_store.delete_document, doc.id)
