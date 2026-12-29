@@ -180,9 +180,11 @@ function saveSession() {
 /** 中止活动流、清理本地状态并返回登录页面。 */
 function logout(showMessage = true) {
   closeCourseRoster();
+  closeIssueQueue();
   state.courseLoadId += 1;
   $("refreshCoursesBtn").disabled = false;
   $("courseRosterBtn").classList.add("hidden");
+  $("issueQueueBtn").classList.add("hidden");
   resetRetrievalPreview();
   $("retrievalPreview").classList.add("hidden");
   closeReviewNotebook();
@@ -316,6 +318,7 @@ function renderCourses() {
 /** 选择课程，重置问答范围并刷新资料。 */
 async function selectCourse(courseId, closeSidebar = true) {
   closeCourseRoster();
+  closeIssueQueue();
   resetRetrievalPreview();
   closeReviewNotebook();
   closeQaHistory();
@@ -662,8 +665,9 @@ function canPreviewRetrieval() {
 function renderCourseControls() {
   const manages = canPreviewRetrieval();
   $("courseRosterBtn").classList.toggle("hidden", !manages);
+  $("issueQueueBtn").classList.toggle("hidden", !manages);
   $("uploadSection").classList.toggle("hidden", !manages);
-  if (!manages) closeCourseRoster();
+  if (!manages) { closeCourseRoster(); closeIssueQueue(); }
 }
 
 let rosterSession = null;
@@ -767,6 +771,270 @@ async function submitRosterStudent(event) {
     }
   }
   if (added && rosterCurrent(session)) await loadRoster(session);
+}
+
+// A report is a separate, deliberately shared snapshot; it never exposes the QA record to a teacher.
+const issueCategories = {
+  MISSING_SOURCE: "没有应有的来源", WRONG_CITATION: "引用资料或页码不正确",
+  INSUFFICIENT_EVIDENCE: "证据不足", OTHER: "其他检索问题",
+};
+let studentIssueSession = null;
+let issueQueueSession = null;
+
+function issueText(report) {
+  const source = report.shared_source;
+  const sourceText = source
+    ? `[${source.number}] ${source.filename}${source.page ? " · 第 " + source.page + " 页" : " · 无页码"}`
+    : "不发送引用";
+  return `类型：${issueCategories[report.category] || report.category}\n说明：${report.description || "（未填写）"}\n原问题：${report.shared_question ?? "不发送原问题"}\n历史引用：${sourceText}`;
+}
+function renderIssueSnapshot(report) {
+  const section = document.createElement("article");
+  section.className = "issue-snapshot";
+  const status = document.createElement("strong");
+  status.textContent = report.status === "HANDLED" ? "已处理" : "待处理";
+  const detail = document.createElement("p");
+  detail.textContent = issueText(report);
+  section.append(status, detail);
+  return section;
+}
+
+function closeStudentIssue() {
+  if (!studentIssueSession) return;
+  studentIssueSession.controller?.abort();
+  studentIssueSession = null;
+  if ($("studentIssueDialog").open) $("studentIssueDialog").close();
+  $("studentIssueForm").classList.add("hidden");
+  $("studentIssueRetry").classList.add("hidden");
+  $("studentIssueStatus").textContent = "";
+  $("studentIssueResult").replaceChildren();
+  $("issueDescription").value = "";
+  $("shareIssueQuestion").checked = false;
+  $("shareIssueSource").replaceChildren();
+  $("confirmIssueShare").checked = false;
+  $("issuePreview").textContent = "";
+}
+
+function studentIssueCurrent(session) {
+  return studentIssueSession === session && state.token === session.token &&
+    state.user?.role === "STUDENT" && historyContextCurrent(session.history) &&
+    session.version === session.history.selectionVersion && $("studentIssueDialog").open;
+}
+function issueDraft(session) {
+  const selected = Number($("shareIssueSource").value);
+  const source = Number.isInteger(selected) && selected > 0 ? session.record.sources[selected - 1] : null;
+  return {
+    category: $("issueCategory").value,
+    description: $("issueDescription").value.trim(),
+    shared_question: $("shareIssueQuestion").checked ? session.record.question : null,
+    shared_source: source ? {number: selected, filename: source.filename, page: source.page ?? null} : null,
+  };
+}
+function updateIssuePreview() {
+  const session = studentIssueSession;
+  if (!session || !studentIssueCurrent(session)) return;
+  const draft = issueDraft(session);
+  $("issuePreview").textContent = issueText(draft);
+  $("issueSubmitBtn").disabled = !session.ready || Boolean(session.controller) || !draft.description ||
+    draft.description.length > 500 || !$("confirmIssueShare").checked;
+}
+function issueFormBusy(busy) {
+  for (const id of ["issueCategory", "issueDescription", "shareIssueQuestion", "shareIssueSource", "confirmIssueShare"]) $(id).disabled = busy;
+}
+
+function showStudentIssueReport(report, message) {
+  const session = studentIssueSession;
+  if (!session || !studentIssueCurrent(session)) return;
+  session.ready = false;
+  $("studentIssueForm").classList.add("hidden");
+  $("studentIssueRetry").classList.add("hidden");
+  $("studentIssueResult").replaceChildren(renderIssueSnapshot(report));
+  $("studentIssueStatus").textContent = message;
+}
+function openStudentIssue(record, history) {
+  if (!historyContextCurrent(history) || state.user?.role !== "STUDENT" || String(state.user.id).startsWith("demo-")) return;
+  closeStudentIssue();
+  const session = {history, record, version: history.selectionVersion, token: state.token, ready: false, controller: null};
+  studentIssueSession = session;
+  $("issueCategory").value = "MISSING_SOURCE";
+  $("issueDescription").value = "";
+  $("shareIssueQuestion").checked = false;
+  $("confirmIssueShare").checked = false;
+  $("studentIssueResult").replaceChildren();
+  const options = $("shareIssueSource");
+  const none = document.createElement("option");
+  none.value = ""; none.textContent = "不发送引用";
+  options.replaceChildren(none);
+  record.sources.forEach((source, index) => {
+    const choice = document.createElement("option");
+    choice.value = String(index + 1);
+    choice.textContent = `[${index + 1}] ${source.filename}${source.page ? " · 第 " + source.page + " 页" : " · 无页码"}`;
+    options.appendChild(choice);
+  });
+  options.value = "";
+  $("studentIssueForm").classList.add("hidden");
+  $("studentIssueDialog").showModal();
+  return loadStudentIssue(session);
+}
+async function loadStudentIssue(session) {
+  if (!studentIssueCurrent(session) || session.controller) return;
+  const controller = new AbortController();
+  session.controller = controller;
+  session.ready = false;
+  $("studentIssueRetry").classList.add("hidden");
+  $("studentIssueForm").classList.add("hidden");
+  $("studentIssueResult").replaceChildren();
+  $("studentIssueStatus").textContent = "正在查询本条报告…";
+  try {
+    const response = await api(`/api/courses/${session.history.course}/retrieval-issues/mine/${session.record.id}`, {signal: controller.signal, cache: "no-store"});
+    if (!response.ok) throw await responseError(response, "报告查询失败");
+    const report = await response.json();
+    if (!studentIssueCurrent(session)) return;
+    if (report) showStudentIssueReport(report, "本条问答已提交报告，可查看处理状态。");
+    else {
+      session.ready = true;
+      $("studentIssueForm").classList.remove("hidden");
+      $("studentIssueStatus").textContent = "尚未提交。请核对发送预览后确认。";
+    }
+  } catch (error) {
+    if (studentIssueCurrent(session)) {
+      $("studentIssueStatus").textContent = error.message + "。重新查询后再提交。";
+      $("studentIssueRetry").classList.remove("hidden");
+    }
+  } finally {
+    if (studentIssueCurrent(session)) {
+      session.controller = null;
+      issueFormBusy(false);
+      updateIssuePreview();
+    }
+  }
+}
+async function submitStudentIssue(event) {
+  event.preventDefault();
+  const session = studentIssueSession;
+  if (!session || !studentIssueCurrent(session) || session.controller || !session.ready) return;
+  const draft = issueDraft(session);
+  if (!$("confirmIssueShare").checked || !draft.description || draft.description.length > 500) return;
+  const controller = new AbortController();
+  session.controller = controller;
+  issueFormBusy(true);
+  updateIssuePreview();
+  $("studentIssueStatus").textContent = "正在提交报告…";
+  try {
+    const response = await api(`/api/courses/${session.history.course}/retrieval-issues/mine/${session.record.id}`, {
+      method: "POST", signal: controller.signal, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({category: draft.category, description: draft.description,
+        share_question: draft.shared_question !== null, source_number: draft.shared_source?.number ?? null, confirmed: true}),
+    });
+    if (!response.ok) throw await responseError(response, "报告提交失败");
+    const result = await response.json();
+    if (!studentIssueCurrent(session)) return;
+    showStudentIssueReport(result.report, result.created ? "报告已提交，可在此查看处理状态。" : "本条问答已有报告，未重复提交或覆盖。");
+    $("issueDescription").value = "";
+    $("issuePreview").textContent = "";
+  } catch (error) {
+    if (studentIssueCurrent(session)) {
+      $("studentIssueStatus").textContent = error.message + "。输入已保留，可再次确认后重试；可能已提交，不会重复写入。";
+      $("confirmIssueShare").checked = false;
+    }
+  } finally {
+    if (studentIssueCurrent(session)) {
+      session.controller = null;
+      issueFormBusy(false);
+      updateIssuePreview();
+    }
+  }
+}
+
+function closeIssueQueue() {
+  if (!issueQueueSession) return;
+  issueQueueSession.controller?.abort();
+  issueQueueSession = null;
+  if ($("issueQueueDialog").open) $("issueQueueDialog").close();
+  $("issueQueueList").replaceChildren();
+  $("issueQueueCourse").textContent = "";
+  $("issueQueueNotice").textContent = "";
+  $("issueQueueStatus").textContent = "";
+}
+function issueQueueCurrent(session) {
+  return issueQueueSession === session && state.token === session.token &&
+    session.course === state.currentCourseId && canPreviewRetrieval() && $("issueQueueDialog").open;
+}
+function issueQueueBusy(busy) {
+  $("issueQueueFilter").disabled = busy;
+  $("issueQueueRefresh").disabled = busy;
+}
+function openIssueQueue() {
+  if (!canPreviewRetrieval()) return;
+  closeIssueQueue();
+  const session = {course: state.currentCourseId, token: state.token, controller: null};
+  issueQueueSession = session;
+  $("issueQueueCourse").textContent = courseLabel(currentCourse().name);
+  $("issueQueueFilter").value = "OPEN";
+  $("issueQueueDialog").showModal();
+  return loadIssueQueue(session);
+}
+async function loadIssueQueue(session) {
+  if (!issueQueueCurrent(session) || session.controller) return;
+  const controller = new AbortController();
+  const filter = $("issueQueueFilter").value;
+  session.controller = controller;
+  issueQueueBusy(true);
+  $("issueQueueList").replaceChildren();
+  $("issueQueueStatus").textContent = "正在加载报告…";
+  try {
+    const response = await api(`/api/courses/${session.course}/retrieval-issues?status=${filter}`, {signal: controller.signal, cache: "no-store"});
+    if (!response.ok) throw await responseError(response, "报告加载失败");
+    const queue = await response.json();
+    if (!issueQueueCurrent(session)) return;
+    for (const report of queue.items) {
+      const card = renderIssueSnapshot(report);
+      if (filter === "OPEN") {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "secondary-button issue-handle-btn";
+        button.textContent = "标记已处理";
+        button.addEventListener("click", () => handleIssueReport(session, report.id));
+        card.appendChild(button);
+      }
+      $("issueQueueList").appendChild(card);
+    }
+    $("issueQueueStatus").textContent = queue.items.length
+      ? `当前显示 ${queue.items.length} 条` + (queue.has_more ? (filter === "OPEN" ? "；还有更多待处理报告，处理后刷新。" : "；仅显示最近 50 条已处理报告。") : "。")
+      : filter === "OPEN" ? "暂无待处理报告。" : "暂无已处理报告。";
+  } catch (error) {
+    if (issueQueueCurrent(session)) $("issueQueueStatus").textContent = error.message + "。请刷新重试。";
+  } finally {
+    if (issueQueueCurrent(session)) {
+      session.controller = null;
+      issueQueueBusy(false);
+    }
+  }
+}
+async function handleIssueReport(session, id) {
+  if (!issueQueueCurrent(session) || session.controller || $("issueQueueFilter").value !== "OPEN") return;
+  const controller = new AbortController();
+  session.controller = controller;
+  issueQueueBusy(true);
+  $("issueQueueNotice").textContent = "正在更新处理状态…";
+  let handled = false;
+  try {
+    const response = await api(`/api/courses/${session.course}/retrieval-issues/${id}/handled`, {method: "POST", signal: controller.signal});
+    if (!response.ok) throw await responseError(response, "状态更新失败");
+    const result = await response.json();
+    if (!issueQueueCurrent(session)) return;
+    if (result.status !== "HANDLED") throw new Error("状态更新未确认");
+    handled = true;
+    $("issueQueueNotice").textContent = "已标记处理，只更新报告状态。";
+  } catch (error) {
+    if (issueQueueCurrent(session)) $("issueQueueNotice").textContent = error.message + "。可再次标记或刷新核实。";
+  } finally {
+    if (issueQueueCurrent(session)) {
+      session.controller = null;
+      issueQueueBusy(false);
+    }
+  }
+  if (handled && issueQueueCurrent(session)) await loadIssueQueue(session);
 }
 
 function resetRetrievalPreview() {
@@ -1703,6 +1971,7 @@ function openReviewNotebook() {
 let qaHistorySession = null;
 
 function closeQaHistory() {
+  closeStudentIssue();
   qaHistorySession?.controller?.abort();
   qaHistorySession = null;
   const dialog = $("qaHistoryDialog");
@@ -1794,6 +2063,19 @@ function renderQaHistoryItem(record, session) {
     notice.textContent = "这条记录未保存可核对的引用来源。";
     item.appendChild(notice);
   }
+  if (state.user?.role === "STUDENT" && !String(state.user.id).startsWith("demo-")) {
+    const report = document.createElement("button");
+    report.className = "secondary-button history-issue-btn";
+    report.type = "button";
+    report.textContent = "报告检索问题";
+    const version = session.selectionVersion;
+    report.addEventListener("click", () => {
+      if (historyContextCurrent(session) && session.selectionVersion === version && !session.controller) {
+        openStudentIssue(record, session);
+      }
+    });
+    item.appendChild(report);
+  }
   const row = document.createElement("div");
   row.className = "qa-history-row";
   const label = document.createElement("label");
@@ -1828,6 +2110,7 @@ async function loadQaHistory(session, more = false) {
   const current = () => historyContextCurrent(session) && session.controller === controller;
   const status = $("qaHistoryStatus"), list = $("qaHistoryList"), moreBtn = $("qaHistoryMore");
   if (!more) {
+    closeStudentIssue();
     session.next = null;
     session.count = 0;
     session.selected.clear();
@@ -2232,6 +2515,31 @@ function bindEvents() {
     if (button && item) changeDocument(item.dataset.documentId, button.dataset.docAction);
   });
 
+  $("closeStudentIssueBtn").addEventListener("click", closeStudentIssue);
+  $("studentIssueDialog").addEventListener("close", () => {
+    if (!$("studentIssueDialog").open) closeStudentIssue();
+  });
+  $("studentIssueRetry").addEventListener("click", () => {
+    if (studentIssueSession) return loadStudentIssue(studentIssueSession);
+  });
+  $("studentIssueForm").addEventListener("submit", submitStudentIssue);
+  for (const id of ["issueCategory", "issueDescription", "shareIssueQuestion", "shareIssueSource"]) {
+    $(id).addEventListener("input", () => {
+      $("confirmIssueShare").checked = false;
+      updateIssuePreview();
+    });
+  }
+  $("confirmIssueShare").addEventListener("change", updateIssuePreview);
+  $("issueQueueBtn").addEventListener("click", openIssueQueue);
+  $("closeIssueQueueBtn").addEventListener("click", closeIssueQueue);
+  $("issueQueueDialog").addEventListener("close", () => {
+    if (!$("issueQueueDialog").open) closeIssueQueue();
+  });
+  for (const [id, event] of [["issueQueueFilter", "change"], ["issueQueueRefresh", "click"]]) {
+    $(id).addEventListener(event, () => {
+      if (issueQueueSession) return loadIssueQueue(issueQueueSession);
+    });
+  }
   $("refreshCoursesBtn").addEventListener("click", () => loadCourses());
   $("courseRosterBtn").addEventListener("click", openCourseRoster);
   $("closeRosterBtn").addEventListener("click", closeCourseRoster);

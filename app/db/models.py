@@ -155,3 +155,22 @@ class Feedback(Base):
     rating: Mapped[int] = mapped_column(Integer, default=1)
     comment: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class RetrievalIssueReport(Base):
+    """Student opt-in snapshot; never grants a teacher access to the original QA."""
+    __tablename__ = "retrieval_issue_report"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    course_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    qa_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    reporter_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    category: Mapped[str] = mapped_column(String(32))
+    description: Mapped[str] = mapped_column(String(500))
+    shared_question: Mapped[str | None] = mapped_column(Text, nullable=True)
+    shared_source: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="OPEN")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (Index("idx_retrieval_issue_queue", "course_id", "status", "created_at"),)

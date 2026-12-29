@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from app.api import auth, chat, courses, documents, feedback
+from app.api import auth, chat, courses, documents, feedback, retrieval_issues
 from app.core.config import settings
 from app.core.exceptions import AppError, app_error_handler, unhandled_error_handler
 from app.core.logging import setup_logging
@@ -54,6 +54,7 @@ app.include_router(courses.router)
 app.include_router(documents.router)
 app.include_router(chat.router)
 app.include_router(feedback.router)
+app.include_router(retrieval_issues.router)
 
 # 浏览器前端由同一个接口进程提供。
 if STATIC_DIR.exists():

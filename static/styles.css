@@ -2263,3 +2263,16 @@ svg {
 .roster-list { list-style: none; margin: 0; padding: 0; }
 .roster-list li { padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 #courseRosterDialog .modal-heading { overflow-wrap: anywhere; }
+
+
+.issue-form { display: grid; gap: 10px; }
+.issue-form label { display: grid; gap: 5px; font-size: 13px; }
+.issue-form label.issue-checkbox { display: flex; align-items: flex-start; gap: 8px; }
+.issue-checkbox input { flex: 0 0 auto; margin-top: 3px; }
+.issue-form textarea, .issue-form select, #issueQueueFilter { width: 100%; min-width: 0; padding: 8px; font: inherit; background: white; border: 1px solid var(--line); border-radius: 6px; }
+#issueQueueFilter { width: auto; }
+.issue-preview { padding: 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
+.issue-preview p, .issue-snapshot p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.issue-snapshot { padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.issue-snapshot .secondary-button { margin-top: 8px; }
+.history-issue-btn { margin-top: 10px; }

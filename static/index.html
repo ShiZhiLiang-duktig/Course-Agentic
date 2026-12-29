@@ -128,6 +128,9 @@
         <button class="new-course-button hidden" id="courseRosterBtn" type="button">
           <i data-lucide="users"></i><span>课程学生名单</span>
         </button>
+        <button class="new-course-button hidden" id="issueQueueBtn" type="button">
+          <i data-lucide="message-square-warning"></i><span>检索问题报告</span>
+        </button>
         <button class="new-course-button teacher-only hidden" id="newCourseBtn" type="button">
           <i data-lucide="plus"></i>
           <span>新建课程</span>
@@ -434,6 +437,60 @@
       </section>
       <div id="qaHistoryList"></div>
       <button class="ghost-button hidden" type="button" id="qaHistoryMore" disabled>查看更多（当前查询）</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal review-dialog" id="studentIssueDialog" aria-labelledby="studentIssueTitle">
+    <div class="modal-card">
+      <div class="modal-heading">
+        <div><h2 id="studentIssueTitle">报告检索问题</h2></div>
+        <button class="ghost-button" id="closeStudentIssueBtn" type="button">关闭</button>
+      </div>
+      <p class="review-local-note">仅发送给本课程创建者及管理员。报告保存在服务器，提交后不可修改或撤回；不会自动附上答案、账号、会话或其他问答记录。请勿填写个人信息。</p>
+      <p id="studentIssueStatus" class="review-local-note" role="status"></p>
+      <button id="studentIssueRetry" class="secondary-button hidden" type="button">重新查询报告状态</button>
+      <form id="studentIssueForm" class="issue-form hidden">
+        <label>问题类型
+          <select id="issueCategory">
+            <option value="MISSING_SOURCE">没有应有的来源</option>
+            <option value="WRONG_CITATION">引用资料或页码不正确</option>
+            <option value="INSUFFICIENT_EVIDENCE">证据不足</option>
+            <option value="OTHER">其他检索问题</option>
+          </select>
+        </label>
+        <label>问题说明（必填，最多 500 字符）
+          <textarea id="issueDescription" maxlength="500" rows="3" required placeholder="请说明哪里需要老师核对，避免个人信息"></textarea>
+        </label>
+        <label class="issue-checkbox"><input id="shareIssueQuestion" type="checkbox" />同时发送这条历史问题的原文</label>
+        <label>同时发送一条历史引用（可选）
+          <select id="shareIssueSource"><option value="">不发送引用</option></select>
+        </label>
+        <section class="issue-preview" aria-label="将发送的内容">
+          <strong>将发送的内容</strong>
+          <p id="issuePreview"></p>
+        </section>
+        <label class="issue-checkbox"><input id="confirmIssueShare" type="checkbox" required />我确认发送以上内容给课程创建者及管理员</label>
+        <button id="issueSubmitBtn" class="primary-button" type="submit" disabled>提交报告</button>
+      </form>
+      <section id="studentIssueResult"></section>
+    </div>
+  </dialog>
+
+  <dialog class="modal review-dialog" id="issueQueueDialog" aria-labelledby="issueQueueTitle">
+    <div class="modal-card">
+      <div class="modal-heading">
+        <div><p class="eyebrow" id="issueQueueCourse"></p><h2 id="issueQueueTitle">检索问题报告</h2></div>
+        <button class="ghost-button" id="closeIssueQueueBtn" type="button">关闭</button>
+      </div>
+      <p class="review-local-note">这里只显示学生主动提交的内容，不提供私人问答、账号或会话。标记已处理仅更新报告状态，不会修改索引或历史答复。</p>
+      <div class="roster-toolbar">
+        <label for="issueQueueFilter">报告状态</label>
+        <select id="issueQueueFilter"><option value="OPEN">待处理</option><option value="HANDLED">已处理</option></select>
+        <button class="secondary-button" id="issueQueueRefresh" type="button">刷新</button>
+      </div>
+      <p id="issueQueueNotice" class="review-local-note" role="status"></p>
+      <p id="issueQueueStatus" class="review-local-note" role="status"></p>
+      <div id="issueQueueList"></div>
     </div>
   </dialog>
 
