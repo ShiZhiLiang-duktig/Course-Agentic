@@ -125,6 +125,9 @@
         <button class="new-course-button" id="refreshCoursesBtn" type="button">
           <i data-lucide="refresh-cw"></i><span>刷新课程</span>
         </button>
+        <button class="new-course-button hidden" id="courseCorrectionsBtn" type="button">
+          <i data-lucide="file-pen-line"></i><span>课程勘误</span>
+        </button>
         <button class="new-course-button hidden" id="courseRosterBtn" type="button">
           <i data-lucide="users"></i><span>课程学生名单</span>
         </button>
@@ -491,6 +494,47 @@
       <p id="issueQueueNotice" class="review-local-note" role="status"></p>
       <p id="issueQueueStatus" class="review-local-note" role="status"></p>
       <div id="issueQueueList"></div>
+    </div>
+  </dialog>
+
+  <dialog class="modal review-dialog" id="correctionsDialog" aria-labelledby="correctionsTitle">
+    <div class="modal-card">
+      <div class="modal-heading">
+        <div><p class="eyebrow" id="correctionsCourse"></p><h2 id="correctionsTitle">课程勘误</h2></div>
+        <button class="ghost-button" id="closeCorrectionsBtn" type="button">关闭</button>
+      </div>
+      <p class="review-local-note">这里展示教师独立发布的课程勘误，不会更改资料索引、历史回答或个人笔记。撤回后刷新列表即不再展示，不能收回已被查看或复制的文字。</p>
+      <section id="correctionComposer" class="correction-composer hidden" aria-label="发布课程勘误">
+        <form id="correctionDraftForm" class="issue-form">
+          <label>勘误标题（最多 100 字符）
+            <input id="correctionTitle" type="text" maxlength="100" required placeholder="例如：第 3 章公式符号勘误" />
+          </label>
+          <label>勘误正文（最多 2000 字符）
+            <textarea id="correctionBody" maxlength="2000" rows="4" required placeholder="请独立撰写正确内容、适用范围与必要出处，不填写学生个人信息。"></textarea>
+          </label>
+          <button class="secondary-button" id="correctionPreviewBtn" type="submit">预览发布</button>
+        </form>
+        <section id="correctionPreviewPanel" class="issue-preview issue-form hidden">
+          <strong>即将发布给本课程当前及之后加入的成员（管理员也可查看）</strong>
+          <h3 id="correctionPreviewTitle"></h3>
+          <p id="correctionPreviewBody"></p>
+          <p class="review-local-note">预览尚未发布。勘误将存入服务器；失败后可用同一预览安全重试。草稿仅保留于当前页面，刷新或退出前请核实发布结果。</p>
+          <label class="issue-checkbox"><input id="confirmCorrection" type="checkbox" />我确认向本课程成员发布以上文字</label>
+          <div class="roster-toolbar">
+            <button class="secondary-button" id="editCorrectionBtn" type="button">返回编辑</button>
+            <button class="secondary-button hidden" id="discardCorrectionBtn" type="button">放弃草稿</button>
+            <button class="primary-button" id="publishCorrectionBtn" type="button" disabled>确认发布</button>
+          </div>
+        </section>
+      </section>
+      <p id="correctionActionStatus" class="review-local-note" role="status"></p>
+      <div class="roster-toolbar">
+        <strong>已发布勘误</strong>
+        <button class="secondary-button" id="refreshCorrectionsBtn" type="button">刷新列表</button>
+      </div>
+      <p id="correctionsStatus" class="review-local-note" role="status"></p>
+      <div id="correctionsList"></div>
+      <button class="ghost-button hidden" id="moreCorrectionsBtn" type="button">查看更多勘误</button>
     </div>
   </dialog>
 

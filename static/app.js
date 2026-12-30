@@ -181,10 +181,13 @@ function saveSession() {
 function logout(showMessage = true) {
   closeCourseRoster();
   closeIssueQueue();
+  closeCorrections();
+  correctionDrafts.clear();
   state.courseLoadId += 1;
   $("refreshCoursesBtn").disabled = false;
   $("courseRosterBtn").classList.add("hidden");
   $("issueQueueBtn").classList.add("hidden");
+  $("courseCorrectionsBtn").classList.add("hidden");
   resetRetrievalPreview();
   $("retrievalPreview").classList.add("hidden");
   closeReviewNotebook();
@@ -319,6 +322,7 @@ function renderCourses() {
 async function selectCourse(courseId, closeSidebar = true) {
   closeCourseRoster();
   closeIssueQueue();
+  closeCorrections();
   resetRetrievalPreview();
   closeReviewNotebook();
   closeQaHistory();
@@ -666,6 +670,9 @@ function renderCourseControls() {
   const manages = canPreviewRetrieval();
   $("courseRosterBtn").classList.toggle("hidden", !manages);
   $("issueQueueBtn").classList.toggle("hidden", !manages);
+  $("courseCorrectionsBtn").classList.toggle("hidden", !canReadCorrections());
+  if (!canReadCorrections()) closeCorrections();
+  else if (correctionSession) renderCorrectionComposer(correctionSession);
   $("uploadSection").classList.toggle("hidden", !manages);
   if (!manages) { closeCourseRoster(); closeIssueQueue(); }
 }
@@ -1035,6 +1042,271 @@ async function handleIssueReport(session, id) {
     }
   }
   if (handled && issueQueueCurrent(session)) await loadIssueQueue(session);
+}
+
+// Course corrections are independent text; never copied from the private history/report payloads.
+const correctionDrafts = new Map();
+let correctionSession = null;
+
+function canReadCorrections() {
+  return Boolean(currentCourse() && state.user && !String(state.user.id).startsWith("demo-"));
+}
+function correctionCurrent(session) {
+  return correctionSession === session && state.token === session.token &&
+    session.course === state.currentCourseId && canReadCorrections() && $("correctionsDialog").open;
+}
+function correctionScopeKey(session) { return session.token + ":" + session.course; }
+function freshCorrectionDraft() { return {title: "", body: "", preview: null, attempted: false}; }
+function closeCorrections() {
+  if (!correctionSession) return;
+  correctionSession.controller?.abort();
+  correctionSession = null;
+  if ($("correctionsDialog").open) $("correctionsDialog").close();
+  $("correctionsCourse").textContent = "";
+  $("correctionsList").replaceChildren();
+  $("correctionsStatus").textContent = "";
+  $("correctionActionStatus").textContent = "";
+  $("correctionComposer").classList.add("hidden");
+  $("correctionTitle").value = "";
+  $("correctionBody").value = "";
+  $("correctionPreviewTitle").textContent = "";
+  $("correctionPreviewBody").textContent = "";
+  $("confirmCorrection").checked = false;
+}
+function openCorrections() {
+  if (!canReadCorrections()) return;
+  closeCorrections();
+  const session = {token: state.token, course: state.currentCourseId, controller: null, next: null, count: 0, draft: null};
+  correctionSession = session;
+  if (canPreviewRetrieval()) {
+    const key = correctionScopeKey(session);
+    session.draft = correctionDrafts.get(key) || freshCorrectionDraft();
+    correctionDrafts.set(key, session.draft);
+  }
+  $("correctionsCourse").textContent = courseLabel(currentCourse().name);
+  $("confirmCorrection").checked = false;
+  $("correctionsDialog").showModal();
+  renderCorrectionComposer(session);
+  if (session.draft?.attempted) $("correctionActionStatus").textContent = "上次发布结果未确认，请用同一预览重试或刷新核实列表。";
+  return loadCorrections(session);
+}
+function renderCorrectionComposer(session) {
+  if (!correctionCurrent(session)) return;
+  const draft = session.draft;
+  const manages = Boolean(draft && canPreviewRetrieval());
+  $("correctionComposer").classList.toggle("hidden", !manages);
+  if (!manages) {
+    $("correctionTitle").value = "";
+    $("correctionBody").value = "";
+    $("correctionPreviewTitle").textContent = "";
+    $("correctionPreviewBody").textContent = "";
+    $("confirmCorrection").checked = false;
+    return;
+  }
+  $("correctionDraftForm").classList.toggle("hidden", Boolean(draft.preview));
+  $("correctionPreviewPanel").classList.toggle("hidden", !draft.preview);
+  $("correctionTitle").value = draft.title;
+  $("correctionBody").value = draft.body;
+  $("correctionPreviewTitle").textContent = draft.preview?.title || "";
+  $("correctionPreviewBody").textContent = draft.preview?.body || "";
+  syncCorrectionControls();
+}
+function syncCorrectionControls() {
+  const session = correctionSession;
+  if (!session || !correctionCurrent(session)) return;
+  const draft = session.draft;
+  const busy = Boolean(session.controller);
+  $("refreshCorrectionsBtn").disabled = busy;
+  $("moreCorrectionsBtn").disabled = busy || !session.next;
+  $("moreCorrectionsBtn").classList.toggle("hidden", !session.next);
+  const manages = Boolean(draft && canPreviewRetrieval());
+  $("correctionTitle").disabled = busy || !manages;
+  $("correctionBody").disabled = busy || !manages;
+  $("correctionPreviewBtn").disabled = busy || !manages;
+  $("editCorrectionBtn").disabled = busy || !manages || Boolean(draft?.attempted);
+  $("discardCorrectionBtn").disabled = busy || !manages;
+  $("discardCorrectionBtn").classList.toggle("hidden", !draft?.attempted);
+  $("confirmCorrection").disabled = busy || !manages || !draft?.preview;
+  $("publishCorrectionBtn").disabled = busy || !manages || !draft?.preview || !$("confirmCorrection").checked;
+}
+function updateCorrectionDraft() {
+  const session = correctionSession;
+  if (!session || !correctionCurrent(session) || !canPreviewRetrieval() || !session.draft ||
+      session.draft.preview || session.controller) return;
+  session.draft.title = $("correctionTitle").value;
+  session.draft.body = $("correctionBody").value;
+}
+function correctionRequestId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, value => value.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-");
+}
+function previewCorrection(event) {
+  event.preventDefault();
+  const session = correctionSession;
+  if (!session || !correctionCurrent(session) || session.controller || !session.draft || !canPreviewRetrieval()) return;
+  const draft = session.draft;
+  if (draft.preview) return;
+  updateCorrectionDraft();
+  const title = draft.title.trim(), body = draft.body.trim();
+  if (!title || !body || title.length > 100 || body.length > 2000) {
+    $("correctionActionStatus").textContent = "请填写有效标题和正文。";
+    return;
+  }
+  try {
+    draft.preview = {title, body, request_id: correctionRequestId()};
+  } catch {
+    $("correctionActionStatus").textContent = "此浏览器无法创建安全发布标识，未发布。";
+    return;
+  }
+  $("confirmCorrection").checked = false;
+  $("correctionActionStatus").textContent = "仅预览，尚未发布。";
+  renderCorrectionComposer(session);
+}
+function editCorrection() {
+  const session = correctionSession;
+  if (!session || !correctionCurrent(session) || session.controller || !session.draft || !canPreviewRetrieval() ||
+      session.draft.attempted) return;
+  session.draft.preview = null;
+  $("confirmCorrection").checked = false;
+  $("correctionActionStatus").textContent = "已返回编辑，需再次预览确认。";
+  renderCorrectionComposer(session);
+}
+function discardCorrectionDraft() {
+  const session = correctionSession;
+  if (!session || !correctionCurrent(session) || session.controller || !session.draft?.attempted || !canPreviewRetrieval()) return;
+  if (!window.confirm("请先刷新列表核实结果。放弃草稿不会撤回可能已发布的勘误，确定放弃此草稿？")) return;
+  session.draft = freshCorrectionDraft();
+  correctionDrafts.set(correctionScopeKey(session), session.draft);
+  $("confirmCorrection").checked = false;
+  $("correctionActionStatus").textContent = "草稿已放弃；未更改服务器勘误。";
+  renderCorrectionComposer(session);
+}
+
+async function publishCorrection() {
+  const session = correctionSession;
+  if (!session || !correctionCurrent(session) || session.controller || !session.draft?.preview ||
+      !canPreviewRetrieval() || !$("confirmCorrection").checked) return;
+  const controller = new AbortController();
+  session.controller = controller;
+  session.draft.attempted = true;
+  syncCorrectionControls();
+  $("correctionActionStatus").textContent = "正在发布勘误…";
+  let success = false;
+  try {
+    const response = await api(`/api/courses/${session.course}/corrections`, {
+      method: "POST", signal: controller.signal, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...session.draft.preview, confirmed: true}),
+    });
+    if (!response.ok) throw await responseError(response, "勘误发布失败");
+    const result = await response.json();
+    if (!correctionCurrent(session)) return;
+    if (result.correction?.id !== session.draft.preview.request_id) throw new Error("发布结果未确认");
+    $("correctionActionStatus").textContent = result.correction.withdrawn_at
+      ? "该发布已撤回，重试不会恢复。"
+      : result.created ? "已发布，本课程成员刷新即可查看。" : "该勘误已发布，未重复创建。";
+    session.draft = freshCorrectionDraft();
+    correctionDrafts.set(correctionScopeKey(session), session.draft);
+    success = true;
+  } catch (error) {
+    if (correctionCurrent(session)) {
+      $("correctionActionStatus").textContent = error.message + "。发布结果未确认，内容已保留；请再次确认并使用同一预览重试，不会重复创建。";
+    }
+  } finally {
+    if (correctionCurrent(session)) {
+      session.controller = null;
+      $("confirmCorrection").checked = false;
+      renderCorrectionComposer(session);
+    }
+  }
+  if (success && correctionCurrent(session)) await loadCorrections(session);
+}
+function correctionCard(session, correction) {
+  const card = document.createElement("article");
+  card.className = "correction-entry";
+  const title = document.createElement("h3");
+  title.textContent = correction.title;
+  const date = document.createElement("p");
+  date.className = "review-local-note";
+  const published = new Date(correction.published_at);
+  date.textContent = "发布时间：" + (Number.isNaN(published.getTime()) ? "未知" : published.toLocaleString());
+  const body = document.createElement("p");
+  body.textContent = correction.body;
+  card.append(title, date, body);
+  if (canPreviewRetrieval()) {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "secondary-button correction-withdraw-btn";
+    button.textContent = "撤回勘误";
+    button.addEventListener("click", () => withdrawCorrection(session, correction.id));
+    card.appendChild(button);
+  }
+  return card;
+}
+async function loadCorrections(session, more = false) {
+  if (!correctionCurrent(session) || session.controller || (more && !session.next)) return;
+  const controller = new AbortController();
+  session.controller = controller;
+  const cursor = more ? session.next : null;
+  if (!more) {
+    session.next = null; session.count = 0;
+    $("correctionsList").replaceChildren();
+  }
+  syncCorrectionControls();
+  $("correctionsStatus").textContent = more ? "正在加载更多勘误…" : "正在加载课程勘误…";
+  try {
+    const response = await api(`/api/courses/${session.course}/corrections${cursor ? "?before_id=" + encodeURIComponent(cursor) : ""}`,
+      {signal: controller.signal, cache: "no-store"});
+    if (!correctionCurrent(session)) return;
+    if (!response.ok) {
+      if (response.status === 403 || response.status === 404) {
+        session.next = null; session.count = 0;
+        $("correctionsList").replaceChildren();
+      }
+      throw await responseError(response, "勘误加载失败");
+    }
+    const page = await response.json();
+    if (!correctionCurrent(session)) return;
+    if (!Array.isArray(page.items) || !(page.next_before_id === null || typeof page.next_before_id === "string")) {
+      throw new Error("勘误列表格式异常");
+    }
+    for (const correction of page.items) $("correctionsList").appendChild(correctionCard(session, correction));
+    session.count += page.items.length;
+    session.next = page.next_before_id;
+    $("correctionsStatus").textContent = session.count
+      ? `已加载 ${session.count} 条勘误。` + (session.next ? "可继续查看更多。" : "已到末尾。")
+      : "本课程暂无已发布勘误。";
+  } catch (error) {
+    if (correctionCurrent(session)) $("correctionsStatus").textContent = error.message +
+      (more && session.next ? "。保留已有结果，可重试查看更多。" : "。请刷新列表重试。");
+  } finally {
+    if (correctionCurrent(session)) { session.controller = null; syncCorrectionControls(); }
+  }
+}
+async function withdrawCorrection(session, id) {
+  if (!correctionCurrent(session) || session.controller || !canPreviewRetrieval()) return;
+  if (!window.confirm("确认撤回此勘误？刷新后课程成员将不再看见；已被查看或复制的文字无法收回。")) return;
+  const controller = new AbortController();
+  session.controller = controller;
+  syncCorrectionControls();
+  $("correctionActionStatus").textContent = "正在撤回勘误…";
+  let withdrawn = false;
+  try {
+    const response = await api(`/api/courses/${session.course}/corrections/${id}/withdraw`,
+      {method: "POST", signal: controller.signal});
+    if (!response.ok) throw await responseError(response, "撤回失败");
+    const result = await response.json();
+    if (!correctionCurrent(session)) return;
+    if (result.id !== id || !result.withdrawn_at) throw new Error("撤回结果未确认");
+    withdrawn = true;
+    $("correctionActionStatus").textContent = "已撤回，成员刷新后不再展示。";
+  } catch (error) {
+    if (correctionCurrent(session)) $("correctionActionStatus").textContent = error.message + "。可再次撤回或刷新核实。";
+  } finally {
+    if (correctionCurrent(session)) { session.controller = null; syncCorrectionControls(); }
+  }
+  if (withdrawn && correctionCurrent(session)) await loadCorrections(session);
 }
 
 function resetRetrievalPreview() {
@@ -2515,6 +2787,24 @@ function bindEvents() {
     if (button && item) changeDocument(item.dataset.documentId, button.dataset.docAction);
   });
 
+  $("courseCorrectionsBtn").addEventListener("click", openCorrections);
+  $("closeCorrectionsBtn").addEventListener("click", closeCorrections);
+  $("correctionsDialog").addEventListener("close", () => {
+    if (!$("correctionsDialog").open) closeCorrections();
+  });
+  $("correctionTitle").addEventListener("input", updateCorrectionDraft);
+  $("correctionBody").addEventListener("input", updateCorrectionDraft);
+  $("correctionDraftForm").addEventListener("submit", previewCorrection);
+  $("editCorrectionBtn").addEventListener("click", editCorrection);
+  $("discardCorrectionBtn").addEventListener("click", discardCorrectionDraft);
+  $("confirmCorrection").addEventListener("change", syncCorrectionControls);
+  $("publishCorrectionBtn").addEventListener("click", publishCorrection);
+  $("refreshCorrectionsBtn").addEventListener("click", () => {
+    if (correctionSession) return loadCorrections(correctionSession);
+  });
+  $("moreCorrectionsBtn").addEventListener("click", () => {
+    if (correctionSession) return loadCorrections(correctionSession, true);
+  });
   $("closeStudentIssueBtn").addEventListener("click", closeStudentIssue);
   $("studentIssueDialog").addEventListener("close", () => {
     if (!$("studentIssueDialog").open) closeStudentIssue();

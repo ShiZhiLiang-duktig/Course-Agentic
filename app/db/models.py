@@ -174,3 +174,18 @@ class RetrievalIssueReport(Base):
     handled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (Index("idx_retrieval_issue_queue", "course_id", "status", "created_at"),)
+
+
+class CourseCorrection(Base):
+    """Standalone instructor-authored correction; never modifies an answer or its sources."""
+    __tablename__ = "course_correction"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    course_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    publisher_id: Mapped[int] = mapped_column(BigInteger)
+    title: Mapped[str] = mapped_column(String(100))
+    body: Mapped[str] = mapped_column(Text)
+    published_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (Index("idx_course_correction_live", "course_id", "withdrawn_at", "published_at", "id"),)

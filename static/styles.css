@@ -2276,3 +2276,11 @@ svg {
 .issue-snapshot { padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .issue-snapshot .secondary-button { margin-top: 8px; }
 .history-issue-btn { margin-top: 10px; }
+
+
+.correction-composer { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.correction-composer input[type="text"] { width: 100%; min-width: 0; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
+#correctionPreviewTitle, .correction-entry h3 { font-size: 15px; margin: 6px 0; overflow-wrap: anywhere; }
+#correctionPreviewBody, .correction-entry p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.correction-entry { border-top: 1px solid var(--line); padding: 10px 0; font-size: 13px; }
+.correction-entry p { margin: 8px 0; }
