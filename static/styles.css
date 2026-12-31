@@ -2284,3 +2284,8 @@ svg {
 #correctionPreviewBody, .correction-entry p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .correction-entry { border-top: 1px solid var(--line); padding: 10px 0; font-size: 13px; }
 .correction-entry p { margin: 8px 0; }
+
+#practicePreviewTitle { font-size: 15px; margin: 6px 0; overflow-wrap: anywhere; }
+#practicePreviewQuestion, #practicePreviewAnswer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.practice-reference { border-left: 3px solid var(--line); padding-left: 10px; }
+.practice-entry button { margin: 4px 8px 4px 0; max-width: 100%; }

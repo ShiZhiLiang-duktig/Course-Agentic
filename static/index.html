@@ -128,6 +128,9 @@
         <button class="new-course-button hidden" id="courseCorrectionsBtn" type="button">
           <i data-lucide="file-pen-line"></i><span>课程勘误</span>
         </button>
+        <button class="new-course-button hidden" id="coursePracticeBtn" type="button">
+          <i data-lucide="clipboard-list"></i><span>课程练习</span>
+        </button>
         <button class="new-course-button hidden" id="courseRosterBtn" type="button">
           <i data-lucide="users"></i><span>课程学生名单</span>
         </button>
@@ -535,6 +538,51 @@
       <p id="correctionsStatus" class="review-local-note" role="status"></p>
       <div id="correctionsList"></div>
       <button class="ghost-button hidden" id="moreCorrectionsBtn" type="button">查看更多勘误</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal review-dialog" id="practicesDialog" aria-labelledby="practicesTitle">
+    <div class="modal-card">
+      <div class="modal-heading">
+        <div><p class="eyebrow" id="practicesCourse"></p><h2 id="practicesTitle">课程练习</h2></div>
+        <button class="ghost-button" id="closePracticesBtn" type="button">关闭</button>
+      </div>
+      <p class="review-local-note">教师发布练习题和参考答案；学生先自行思考，再查看参考答案，自评标记完成。完成状态仅保存在当前浏览器的当前账号、课程内，不会上传，课程教师没有查看完成情况的入口；不提交答案、不评分。这是自主练习，不是保密考试（接口同时提供题目与参考答案）。撤回后刷新列表不再展示，已查看或复制的内容无法收回。</p>
+      <section id="practiceComposer" class="correction-composer hidden" aria-label="发布课程练习">
+        <form id="practiceDraftForm" class="issue-form">
+          <label>练习标题（最多 100 字符）
+            <input id="practiceTitle" type="text" maxlength="100" required placeholder="例如：第 3 章公式应用" />
+          </label>
+          <label>练习问题（最多 1000 字符）
+            <textarea id="practiceQuestion" maxlength="1000" rows="3" required placeholder="请独立撰写题目，不填写学生个人信息。"></textarea>
+          </label>
+          <label>教师参考答案（最多 2000 字符）
+            <textarea id="practiceAnswer" maxlength="2000" rows="4" required placeholder="参考答案、推导步骤或参考资料，不填写学生个人信息。"></textarea>
+          </label>
+          <button class="secondary-button" id="practicePreviewBtn" type="submit">预览发布</button>
+        </form>
+        <section id="practicePreviewPanel" class="issue-preview issue-form hidden">
+          <strong>即将发布给本课程当前及之后加入的成员（管理员也可查看）</strong>
+          <h3 id="practicePreviewTitle"></h3>
+          <strong>练习问题</strong><p id="practicePreviewQuestion"></p>
+          <strong>教师参考答案</strong><p id="practicePreviewAnswer"></p>
+          <p class="review-local-note">预览尚未发布。练习将存入服务器；失败后可用同一预览安全重试。草稿仅保留于当前页面，刷新或退出前请核实发布结果。</p>
+          <label class="issue-checkbox"><input id="confirmPractice" type="checkbox" />我确认向本课程成员发布以上文字</label>
+          <div class="roster-toolbar">
+            <button class="secondary-button" id="editPracticeBtn" type="button">返回编辑</button>
+            <button class="secondary-button hidden" id="discardPracticeBtn" type="button">放弃草稿</button>
+            <button class="primary-button" id="publishPracticeBtn" type="button" disabled>确认发布</button>
+          </div>
+        </section>
+      </section>
+      <p id="practiceActionStatus" class="review-local-note" role="status"></p>
+      <div class="roster-toolbar">
+        <strong>已发布练习</strong>
+        <button class="secondary-button" id="refreshPracticesBtn" type="button">刷新列表</button>
+      </div>
+      <p id="practicesStatus" class="review-local-note" role="status"></p>
+      <div id="practicesList"></div>
+      <button class="ghost-button hidden" id="morePracticesBtn" type="button">查看更多练习</button>
     </div>
   </dialog>
 

@@ -189,3 +189,19 @@ class CourseCorrection(Base):
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (Index("idx_course_correction_live", "course_id", "withdrawn_at", "published_at", "id"),)
+
+
+class CoursePractice(Base):
+    """Instructor-authored self-practice prompt and reference answer; no student tracking."""
+    __tablename__ = "course_practice"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    course_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    publisher_id: Mapped[int] = mapped_column(BigInteger)
+    title: Mapped[str] = mapped_column(String(100))
+    question: Mapped[str] = mapped_column(Text)
+    reference_answer: Mapped[str] = mapped_column(Text)
+    published_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (Index("idx_course_practice_live", "course_id", "withdrawn_at", "published_at", "id"),)

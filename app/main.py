@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from app.api import auth, chat, course_corrections, courses, documents, feedback, retrieval_issues
+from app.api import auth, chat, course_corrections, course_practice, courses, documents, feedback, retrieval_issues
 from app.core.config import settings
 from app.core.exceptions import AppError, app_error_handler, unhandled_error_handler
 from app.core.logging import setup_logging
@@ -52,6 +52,7 @@ app.add_exception_handler(Exception, unhandled_error_handler)
 app.include_router(auth.router)
 app.include_router(courses.router)
 app.include_router(course_corrections.router)
+app.include_router(course_practice.router)
 app.include_router(documents.router)
 app.include_router(chat.router)
 app.include_router(feedback.router)

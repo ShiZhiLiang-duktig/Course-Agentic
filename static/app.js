@@ -182,12 +182,15 @@ function logout(showMessage = true) {
   closeCourseRoster();
   closeIssueQueue();
   closeCorrections();
+  closePractices();
   correctionDrafts.clear();
+  practiceDrafts.clear();
   state.courseLoadId += 1;
   $("refreshCoursesBtn").disabled = false;
   $("courseRosterBtn").classList.add("hidden");
   $("issueQueueBtn").classList.add("hidden");
   $("courseCorrectionsBtn").classList.add("hidden");
+  $("coursePracticeBtn").classList.add("hidden");
   resetRetrievalPreview();
   $("retrievalPreview").classList.add("hidden");
   closeReviewNotebook();
@@ -323,6 +326,7 @@ async function selectCourse(courseId, closeSidebar = true) {
   closeCourseRoster();
   closeIssueQueue();
   closeCorrections();
+  closePractices();
   resetRetrievalPreview();
   closeReviewNotebook();
   closeQaHistory();
@@ -671,6 +675,9 @@ function renderCourseControls() {
   $("courseRosterBtn").classList.toggle("hidden", !manages);
   $("issueQueueBtn").classList.toggle("hidden", !manages);
   $("courseCorrectionsBtn").classList.toggle("hidden", !canReadCorrections());
+  $("coursePracticeBtn").classList.toggle("hidden", !canReadPractices());
+  if (!canReadPractices()) closePractices();
+  else if (practiceSession) renderPracticeComposer(practiceSession);
   if (!canReadCorrections()) closeCorrections();
   else if (correctionSession) renderCorrectionComposer(correctionSession);
   $("uploadSection").classList.toggle("hidden", !manages);
@@ -1307,6 +1314,345 @@ async function withdrawCorrection(session, id) {
     if (correctionCurrent(session)) { session.controller = null; syncCorrectionControls(); }
   }
   if (withdrawn && correctionCurrent(session)) await loadCorrections(session);
+}
+
+
+// Instructor-authored practice; the student self-check is private and local.
+const practiceDrafts = new Map();
+let practiceSession = null;
+
+function canReadPractices() {
+  return Boolean(currentCourse() && state.user && Number.isSafeInteger(state.user.id) && state.user.id > 0 &&
+    Number.isSafeInteger(state.currentCourseId) && state.currentCourseId > 0);
+}
+function practiceCurrent(session) {
+  return practiceSession === session && state.token === session.token &&
+    session.account === String(state.user?.id) && session.course === state.currentCourseId && canReadPractices() && $("practicesDialog").open;
+}
+function practiceScopeKey(session) { return session.token + ":" + session.course; }
+function freshPracticeDraft() { return {title: "", question: "", reference_answer: "", preview: null, attempted: false}; }
+function closePractices() {
+  if (!practiceSession) return;
+  practiceSession.controller?.abort();
+  practiceSession = null;
+  if ($("practicesDialog").open) $("practicesDialog").close();
+  $("practicesCourse").textContent = "";
+  $("practicesList").replaceChildren();
+  $("practicesStatus").textContent = "";
+  $("practiceActionStatus").textContent = "";
+  $("practiceComposer").classList.add("hidden");
+  $("practiceTitle").value = "";
+  $("practiceQuestion").value = "";
+  $("practiceAnswer").value = "";
+  $("practicePreviewTitle").textContent = "";
+  $("practicePreviewQuestion").textContent = "";
+  $("practicePreviewAnswer").textContent = "";
+  $("confirmPractice").checked = false;
+}
+function openPractices() {
+  if (!canReadPractices()) return;
+  closePractices();
+  const session = {token: state.token, account: String(state.user.id), course: state.currentCourseId, controller: null, next: null, count: 0, draft: null};
+  practiceSession = session;
+  if (canPreviewRetrieval()) {
+    const key = practiceScopeKey(session);
+    session.draft = practiceDrafts.get(key) || freshPracticeDraft();
+    practiceDrafts.set(key, session.draft);
+  }
+  $("practicesCourse").textContent = courseLabel(currentCourse().name);
+  $("confirmPractice").checked = false;
+  $("practicesDialog").showModal();
+  renderPracticeComposer(session);
+  if (session.draft?.attempted) $("practiceActionStatus").textContent = "上次发布结果未确认，请用同一预览重试或刷新核实列表。";
+  return loadPractices(session);
+}
+function renderPracticeComposer(session) {
+  if (!practiceCurrent(session)) return;
+  const draft = session.draft;
+  const manages = Boolean(draft && canPreviewRetrieval());
+  $("practiceComposer").classList.toggle("hidden", !manages);
+  if (!manages) {
+    $("practiceTitle").value = "";
+    $("practiceQuestion").value = "";
+    $("practiceAnswer").value = "";
+    $("practicePreviewTitle").textContent = "";
+    $("practicePreviewQuestion").textContent = "";
+    $("practicePreviewAnswer").textContent = "";
+    $("confirmPractice").checked = false;
+    return;
+  }
+  $("practiceDraftForm").classList.toggle("hidden", Boolean(draft.preview));
+  $("practicePreviewPanel").classList.toggle("hidden", !draft.preview);
+  $("practiceTitle").value = draft.title;
+  $("practiceQuestion").value = draft.question;
+  $("practiceAnswer").value = draft.reference_answer;
+  $("practicePreviewTitle").textContent = draft.preview?.title || "";
+  $("practicePreviewQuestion").textContent = draft.preview?.question || "";
+  $("practicePreviewAnswer").textContent = draft.preview?.reference_answer || "";
+  syncPracticeControls();
+}
+function syncPracticeControls() {
+  const session = practiceSession;
+  if (!session || !practiceCurrent(session)) return;
+  const draft = session.draft;
+  const busy = Boolean(session.controller);
+  $("refreshPracticesBtn").disabled = busy;
+  $("morePracticesBtn").disabled = busy || !session.next;
+  $("morePracticesBtn").classList.toggle("hidden", !session.next);
+  const manages = Boolean(draft && canPreviewRetrieval());
+  $("practiceTitle").disabled = busy || !manages;
+  $("practiceQuestion").disabled = busy || !manages;
+  $("practiceAnswer").disabled = busy || !manages;
+  $("practicePreviewBtn").disabled = busy || !manages;
+  $("editPracticeBtn").disabled = busy || !manages || Boolean(draft?.attempted);
+  $("discardPracticeBtn").disabled = busy || !manages;
+  $("discardPracticeBtn").classList.toggle("hidden", !draft?.attempted);
+  $("confirmPractice").disabled = busy || !manages || !draft?.preview;
+  $("publishPracticeBtn").disabled = busy || !manages || !draft?.preview || !$("confirmPractice").checked;
+}
+function updatePracticeDraft() {
+  const session = practiceSession;
+  if (!session || !practiceCurrent(session) || !canPreviewRetrieval() || !session.draft ||
+      session.draft.preview || session.controller) return;
+  session.draft.title = $("practiceTitle").value;
+  session.draft.question = $("practiceQuestion").value;
+  session.draft.reference_answer = $("practiceAnswer").value;
+}
+function previewPractice(event) {
+  event.preventDefault();
+  const session = practiceSession;
+  if (!session || !practiceCurrent(session) || session.controller || !session.draft || !canPreviewRetrieval()) return;
+  const draft = session.draft;
+  if (draft.preview) return;
+  updatePracticeDraft();
+  const title = draft.title.trim(), question = draft.question.trim(), reference_answer = draft.reference_answer.trim();
+  if (!title || !question || !reference_answer || title.length > 100 || question.length > 1000 || reference_answer.length > 2000) {
+    $("practiceActionStatus").textContent = "请填写有效标题、问题和参考答案。";
+    return;
+  }
+  try {
+    draft.preview = {title, question, reference_answer, request_id: correctionRequestId()};
+  } catch {
+    $("practiceActionStatus").textContent = "此浏览器无法创建安全发布标识，未发布。";
+    return;
+  }
+  $("confirmPractice").checked = false;
+  $("practiceActionStatus").textContent = "仅预览，尚未发布。";
+  renderPracticeComposer(session);
+}
+function editPractice() {
+  const session = practiceSession;
+  if (!session || !practiceCurrent(session) || session.controller || !session.draft || !canPreviewRetrieval() ||
+      session.draft.attempted) return;
+  session.draft.preview = null;
+  $("confirmPractice").checked = false;
+  $("practiceActionStatus").textContent = "已返回编辑，需再次预览确认。";
+  renderPracticeComposer(session);
+}
+function discardPracticeDraft() {
+  const session = practiceSession;
+  if (!session || !practiceCurrent(session) || session.controller || !session.draft?.attempted || !canPreviewRetrieval()) return;
+  if (!window.confirm("请先刷新列表核实结果。放弃草稿不会撤回可能已发布的练习，确定放弃此草稿？")) return;
+  session.draft = freshPracticeDraft();
+  practiceDrafts.set(practiceScopeKey(session), session.draft);
+  $("confirmPractice").checked = false;
+  $("practiceActionStatus").textContent = "草稿已放弃；未更改服务器练习。";
+  renderPracticeComposer(session);
+}
+
+async function publishPractice() {
+  const session = practiceSession;
+  if (!session || !practiceCurrent(session) || session.controller || !session.draft?.preview ||
+      !canPreviewRetrieval() || !$("confirmPractice").checked) return;
+  const controller = new AbortController();
+  session.controller = controller;
+  session.draft.attempted = true;
+  syncPracticeControls();
+  $("practiceActionStatus").textContent = "正在发布练习…";
+  let success = false;
+  try {
+    const response = await api(`/api/courses/${session.course}/practice`, {
+      method: "POST", signal: controller.signal, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...session.draft.preview, confirmed: true}),
+    });
+    if (!response.ok) throw await responseError(response, "练习发布失败");
+    const result = await response.json();
+    if (!practiceCurrent(session)) return;
+    if (result.practice?.id !== session.draft.preview.request_id ||
+        result.practice.title !== session.draft.preview.title ||
+        result.practice.question !== session.draft.preview.question ||
+        result.practice.reference_answer !== session.draft.preview.reference_answer) throw new Error("发布结果未确认");
+    $("practiceActionStatus").textContent = result.practice.withdrawn_at
+      ? "该发布已撤回，重试不会恢复。"
+      : result.created ? "已发布，本课程成员刷新即可查看。" : "该练习已发布，未重复创建。";
+    session.draft = freshPracticeDraft();
+    practiceDrafts.set(practiceScopeKey(session), session.draft);
+    success = true;
+  } catch (error) {
+    if (practiceCurrent(session)) {
+      $("practiceActionStatus").textContent = error.message + "。发布结果未确认，内容已保留；请再次确认并使用同一预览重试，不会重复创建。";
+    }
+  } finally {
+    if (practiceCurrent(session)) {
+      session.controller = null;
+      $("confirmPractice").checked = false;
+      renderPracticeComposer(session);
+    }
+  }
+  if (success && practiceCurrent(session)) await loadPractices(session);
+}
+function validPracticeItem(item) {
+  return item && typeof item.id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(item.id) &&
+    typeof item.title === "string" && typeof item.question === "string" &&
+    typeof item.reference_answer === "string" && item.withdrawn_at === null;
+}
+function practiceCard(session, practice) {
+  const card = document.createElement("article");
+  card.className = "practice-entry correction-entry";
+  const title = document.createElement("h3");
+  title.textContent = practice.title;
+  const date = document.createElement("p");
+  date.className = "review-local-note";
+  const published = new Date(practice.published_at);
+  date.textContent = "发布时间：" + (Number.isNaN(published.getTime()) ? "未知" : published.toLocaleString());
+  const question = document.createElement("p");
+  question.textContent = "练习题：" + practice.question;
+  card.append(title, date, question);
+  const answer = document.createElement("p");
+  answer.className = "practice-reference hidden";
+  const reveal = document.createElement("button");
+  reveal.type = "button"; reveal.className = "secondary-button practice-reveal-btn";
+  reveal.textContent = "查看教师参考答案";
+  reveal.setAttribute("aria-expanded", "false");
+  let revealed = false;
+  reveal.addEventListener("click", () => {
+    if (!practiceCurrent(session)) return;
+    revealed = !revealed;
+    answer.classList.toggle("hidden", !revealed);
+    answer.textContent = revealed ? "教师参考答案：" + practice.reference_answer : "";
+    reveal.textContent = revealed ? "隐藏教师参考答案" : "查看教师参考答案";
+    reveal.setAttribute("aria-expanded", String(revealed));
+    syncProgress();
+  });
+  card.append(reveal, answer);
+  // Only the student's browser stores the voluntary self-check. No write API.
+  const progress = document.createElement("p");
+  progress.className = "review-local-note practice-progress";
+  progress.setAttribute("role", "status");
+  const complete = document.createElement("button");
+  complete.type = "button"; complete.className = "secondary-button practice-complete-btn";
+  let completed = false, readable = false;
+  const student = state.user.role === "STUDENT";
+  const key = "yzh_practice_done_v1:" + session.account + ":" + session.course + ":" + practice.id;
+  const readProgress = () => {
+    const value = localStorage.getItem(key);
+    if (value !== null && value !== "1") throw new Error("invalid completion");
+    return value === "1";
+  };
+  function syncProgress(notice = "") {
+    if (!student || !practiceCurrent(session)) return;
+    try { completed = readProgress(); readable = true; }
+    catch { readable = false; }
+    progress.textContent = readable
+      ? (completed ? "已自评完成（仅本浏览器）" : "待练习（仅本浏览器）") + (notice ? "。" + notice : "")
+      : "无法读取本地完成状态，请检查浏览器存储后刷新重试。";
+    complete.textContent = completed ? "撤销完成" : "标记已自评完成";
+    complete.disabled = !readable || (!completed && !revealed);
+  }
+  if (student) {
+    complete.addEventListener("click", () => {
+      if (!practiceCurrent(session) || state.user.role !== "STUDENT" || !readable || (!completed && !revealed)) return;
+      const old = completed;
+      try {
+        if (readProgress() !== old) {
+          syncProgress("另一页面已修改，请核对后再操作。");
+          return;
+        }
+        if (old) localStorage.removeItem(key);
+        else localStorage.setItem(key, "1");
+      } catch {
+        syncProgress("未能保存，请重试。");
+        return;
+      }
+      syncProgress();
+    });
+    card.append(progress, complete);
+    syncProgress();
+  }
+  if (canPreviewRetrieval()) {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "secondary-button practice-withdraw-btn";
+    button.textContent = "撤回练习";
+    button.addEventListener("click", () => withdrawPractice(session, practice.id));
+    card.appendChild(button);
+  }
+  return card;
+}
+async function loadPractices(session, more = false) {
+  if (!practiceCurrent(session) || session.controller || (more && !session.next)) return;
+  const controller = new AbortController();
+  session.controller = controller;
+  const cursor = more ? session.next : null;
+  if (!more) {
+    session.next = null; session.count = 0;
+    $("practicesList").replaceChildren();
+  }
+  syncPracticeControls();
+  $("practicesStatus").textContent = more ? "正在加载更多练习…" : "正在加载课程练习…";
+  try {
+    const response = await api(`/api/courses/${session.course}/practice${cursor ? "?before_id=" + encodeURIComponent(cursor) : ""}`,
+      {signal: controller.signal, cache: "no-store"});
+    if (!practiceCurrent(session)) return;
+    if (!response.ok) {
+      if (response.status === 403 || response.status === 404) {
+        session.next = null; session.count = 0;
+        $("practicesList").replaceChildren();
+      }
+      throw await responseError(response, "练习加载失败");
+    }
+    const page = await response.json();
+    if (!practiceCurrent(session)) return;
+    if (!Array.isArray(page.items) || !page.items.every(validPracticeItem) ||
+        !(page.next_before_id === null || typeof page.next_before_id === "string")) {
+      throw new Error("练习列表格式异常");
+    }
+    for (const practice of page.items) $("practicesList").appendChild(practiceCard(session, practice));
+    session.count += page.items.length;
+    session.next = page.next_before_id;
+    $("practicesStatus").textContent = session.count
+      ? `已加载 ${session.count} 条练习。` + (session.next ? "可继续查看更多。" : "已到末尾。")
+      : "本课程暂无已发布练习。";
+  } catch (error) {
+    if (practiceCurrent(session)) $("practicesStatus").textContent = error.message +
+      (more && session.next ? "。保留已有结果，可重试查看更多。" : "。请刷新列表重试。");
+  } finally {
+    if (practiceCurrent(session)) { session.controller = null; syncPracticeControls(); }
+  }
+}
+async function withdrawPractice(session, id) {
+  if (!practiceCurrent(session) || session.controller || !canPreviewRetrieval()) return;
+  if (!window.confirm("确认撤回此练习？刷新后课程成员将不再看见；已被查看或复制的文字无法收回。")) return;
+  const controller = new AbortController();
+  session.controller = controller;
+  syncPracticeControls();
+  $("practiceActionStatus").textContent = "正在撤回练习…";
+  let withdrawn = false;
+  try {
+    const response = await api(`/api/courses/${session.course}/practice/${id}/withdraw`,
+      {method: "POST", signal: controller.signal});
+    if (!response.ok) throw await responseError(response, "撤回失败");
+    const result = await response.json();
+    if (!practiceCurrent(session)) return;
+    if (result.id !== id || !result.withdrawn_at) throw new Error("撤回结果未确认");
+    withdrawn = true;
+    $("practiceActionStatus").textContent = "已撤回，成员刷新后不再展示。";
+  } catch (error) {
+    if (practiceCurrent(session)) $("practiceActionStatus").textContent = error.message + "。可再次撤回或刷新核实。";
+  } finally {
+    if (practiceCurrent(session)) { session.controller = null; syncPracticeControls(); }
+  }
+  if (withdrawn && practiceCurrent(session)) await loadPractices(session);
 }
 
 function resetRetrievalPreview() {
@@ -2804,6 +3150,25 @@ function bindEvents() {
   });
   $("moreCorrectionsBtn").addEventListener("click", () => {
     if (correctionSession) return loadCorrections(correctionSession, true);
+  });
+  $("coursePracticeBtn").addEventListener("click", openPractices);
+  $("closePracticesBtn").addEventListener("click", closePractices);
+  $("practicesDialog").addEventListener("close", () => {
+    if (!$("practicesDialog").open) closePractices();
+  });
+  $("practiceTitle").addEventListener("input", updatePracticeDraft);
+  $("practiceQuestion").addEventListener("input", updatePracticeDraft);
+  $("practiceAnswer").addEventListener("input", updatePracticeDraft);
+  $("practiceDraftForm").addEventListener("submit", previewPractice);
+  $("editPracticeBtn").addEventListener("click", editPractice);
+  $("discardPracticeBtn").addEventListener("click", discardPracticeDraft);
+  $("confirmPractice").addEventListener("change", syncPracticeControls);
+  $("publishPracticeBtn").addEventListener("click", publishPractice);
+  $("refreshPracticesBtn").addEventListener("click", () => {
+    if (practiceSession) return loadPractices(practiceSession);
+  });
+  $("morePracticesBtn").addEventListener("click", () => {
+    if (practiceSession) return loadPractices(practiceSession, true);
   });
   $("closeStudentIssueBtn").addEventListener("click", closeStudentIssue);
   $("studentIssueDialog").addEventListener("close", () => {
