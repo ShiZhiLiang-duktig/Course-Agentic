@@ -576,13 +576,30 @@
         </section>
       </section>
       <p id="practiceActionStatus" class="review-local-note" role="status"></p>
-      <div class="roster-toolbar">
-        <strong>已发布练习</strong>
-        <button class="secondary-button" id="refreshPracticesBtn" type="button">刷新列表</button>
+      <div id="practiceRetryToolbar" class="roster-toolbar hidden">
+        <button class="secondary-button" id="practiceRetryOpenBtn" type="button">待重练</button>
+        <span id="practiceRetrySummary" class="review-local-note"></span>
       </div>
-      <p id="practicesStatus" class="review-local-note" role="status"></p>
-      <div id="practicesList"></div>
-      <button class="ghost-button hidden" id="morePracticesBtn" type="button">查看更多练习</button>
+      <section id="practiceRetryPanel" class="hidden" aria-label="待重练">
+        <div class="roster-toolbar">
+          <strong>待重练</strong>
+          <button class="secondary-button" id="practiceRetryBackBtn" type="button">返回全部练习</button>
+          <button class="secondary-button" id="practiceRetryRefreshBtn" type="button">刷新待重练</button>
+        </div>
+        <p class="review-local-note">仅本浏览器保存练习标识和下次日期，不复制标题、题目或答案、不上传计划；打开安排后可核对当前内容。到期后查看题目，先思考再揭示教师参考答案；打开时重新核验课程权限和练习状态。与自评完成状态相互独立。按浏览器本地日期计算，不发送提醒。</p>
+        <p id="practiceRetryStatus" class="review-local-note" role="status"></p>
+        <div id="practiceRetryList"></div>
+        <div id="practiceRetryDetail"></div>
+      </section>
+      <section id="practicePublishedPanel" aria-label="已发布练习">
+        <div class="roster-toolbar">
+          <strong>已发布练习</strong>
+          <button class="secondary-button" id="refreshPracticesBtn" type="button">刷新列表</button>
+        </div>
+        <p id="practicesStatus" class="review-local-note" role="status"></p>
+        <div id="practicesList"></div>
+        <button class="ghost-button hidden" id="morePracticesBtn" type="button">查看更多练习</button>
+      </section>
     </div>
   </dialog>
 

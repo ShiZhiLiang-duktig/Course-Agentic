@@ -1331,11 +1331,201 @@ function practiceCurrent(session) {
 }
 function practiceScopeKey(session) { return session.token + ":" + session.course; }
 function freshPracticeDraft() { return {title: "", question: "", reference_answer: "", preview: null, attempted: false}; }
+const PRACTICE_RETRY_LIMIT = 60;
+const PRACTICE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function practiceRetryKey(session) { return "yzh_practice_retry_v1:" + session.account + ":" + session.course; }
+function validPracticeRetryDate(date) {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const parsed = new Date(date + "T00:00:00Z");
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+}
+function readPracticeRetryQueue(session) {
+  const queue = JSON.parse(localStorage.getItem(practiceRetryKey(session)) ?? "[]");
+  if (!Array.isArray(queue) || queue.length > PRACTICE_RETRY_LIMIT ||
+      !queue.every(item => item && typeof item.id === "string" && PRACTICE_UUID.test(item.id) &&
+        validPracticeRetryDate(item.due) && Object.keys(item).length === 2) ||
+      new Set(queue.map(item => item.id)).size !== queue.length) throw new Error("待重练记录无效");
+  return queue;
+}
+function retryStudentCurrent(session) {
+  return Boolean(session && practiceCurrent(session) && state.user.role === "STUDENT");
+}
+function retryDateFor(queue, id) { return queue.find(item => item.id === id)?.due ?? null; }
+// Merge with the latest other entries, but never overwrite a changed selection from another tab.
+function changePracticeRetry(session, id, expected, due) {
+  if (!retryStudentCurrent(session)) return "当前课程已切换";
+  const queue = readPracticeRetryQueue(session);
+  if (retryDateFor(queue, id) !== expected) return "另一页面已修改该安排，请刷新核对后重试";
+  if (due === expected) return null; // unchanged, no duplicate
+  if (due !== null && expected === null && queue.length >= PRACTICE_RETRY_LIMIT) return "待重练已达 60 项，请先移除一项";
+  const next = queue.filter(item => item.id !== id);
+  if (due !== null) next.push({id, due});
+  localStorage.setItem(practiceRetryKey(session), JSON.stringify(next));
+  return null;
+}
+function syncPracticeRetrySummary(session) {
+  const student = retryStudentCurrent(session);
+  $("practiceRetryToolbar").classList.toggle("hidden", !student || session.view !== "all");
+  if (!student) return;
+  try {
+    const queue = readPracticeRetryQueue(session), due = queue.filter(item => item.due <= reviewDate()).length;
+    $("practiceRetryOpenBtn").textContent = "待重练（到期 " + due + "）";
+    $("practiceRetrySummary").textContent = "共 " + queue.length + " 项 · 仅本浏览器";
+  } catch {
+    $("practiceRetryOpenBtn").textContent = "待重练";
+    $("practiceRetrySummary").textContent = "无法读取待重练，请打开后重试";
+  }
+}
+function clearPracticeRetryDetail(session) {
+  session.retryController?.abort();
+  session.retryController = null;
+  session.retrySelection = null;
+  $("practiceRetryDetail").replaceChildren();
+}
+function openPracticeRetryQueue() {
+  const session = practiceSession;
+  if (!retryStudentCurrent(session)) return;
+  session.controller?.abort();
+  session.controller = null;
+  session.view = "retry";
+  session.next = null; session.count = 0;
+  $("practicesList").replaceChildren();
+  $("practicesStatus").textContent = "";
+  $("practicePublishedPanel").classList.add("hidden");
+  $("practiceRetryPanel").classList.remove("hidden");
+  syncPracticeRetrySummary(session);
+  renderPracticeRetryQueue(session);
+}
+function backToPublishedPractices() {
+  const session = practiceSession;
+  if (!retryStudentCurrent(session)) return;
+  clearPracticeRetryDetail(session);
+  $("practiceRetryList").replaceChildren();
+  $("practiceRetryStatus").textContent = "";
+  session.view = "all";
+  $("practiceRetryPanel").classList.add("hidden");
+  $("practicePublishedPanel").classList.remove("hidden");
+  syncPracticeRetrySummary(session);
+  return loadPractices(session);
+}
+function retryButton(text, className, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary-button " + className;
+  button.textContent = text;
+  button.addEventListener("click", action);
+  return button;
+}
+function renderPracticeRetryQueue(session, notice = "") {
+  if (!retryStudentCurrent(session) || session.view !== "retry") return;
+  clearPracticeRetryDetail(session);
+  const list = $("practiceRetryList");
+  list.replaceChildren();
+  let queue;
+  try { queue = readPracticeRetryQueue(session); }
+  catch {
+    $("practiceRetryStatus").textContent = "无法读取待重练，原记录未改动，请检查浏览器存储后刷新重试。";
+    return;
+  }
+  const today = reviewDate();
+  queue.sort((a, b) => a.due.localeCompare(b.due) || a.id.localeCompare(b.id));
+  const due = queue.filter(item => item.due <= today).length;
+  $("practiceRetryStatus").textContent = (notice ? notice + "。" : "") +
+    (!queue.length ? "暂无待重练。可在已发布练习查看参考答案后选择「明天再练」。"
+      : "到期 " + due + " 项，未到期 " + (queue.length - due) + " 项。" +
+        (!due ? "今日暂无到期练习。" : "请选择到期练习。"));
+  for (const [index, item] of queue.entries()) {
+    const row = document.createElement("article");
+    row.className = "practice-entry correction-entry practice-retry-row";
+    const label = document.createElement("p");
+    label.textContent = "安排 " + (index + 1) + " · " + item.due + (item.due <= today ? "（已到期）" : "（未到期）");
+    row.append(label, retryButton(item.due <= today ? "打开重练" : "查看安排", "practice-retry-read", () => {
+      return readPracticeRetryItem(session, item);
+    }), retryButton("移出待重练", "practice-retry-remove", () => {
+      return removePracticeRetryItem(session, item);
+    }));
+    list.appendChild(row);
+  }
+}
+function removePracticeRetryItem(session, item) {
+  if (!retryStudentCurrent(session) || session.view !== "retry") return;
+  try {
+    const warning = changePracticeRetry(session, item.id, item.due, null);
+    if (warning) {
+      renderPracticeRetryQueue(session, warning);
+      return;
+    }
+    renderPracticeRetryQueue(session, "已移出待重练");
+  } catch {
+    $("practiceRetryStatus").textContent = "无法移除，原安排保留，请重试。";
+  }
+}
+async function readPracticeRetryItem(session, item) {
+  if (!retryStudentCurrent(session) || session.view !== "retry") return;
+  clearPracticeRetryDetail(session);
+  try {
+    if (retryDateFor(readPracticeRetryQueue(session), item.id) !== item.due) {
+      renderPracticeRetryQueue(session, "安排已变化，请核对");
+      return;
+    }
+  } catch {
+    $("practiceRetryStatus").textContent = "无法读取待重练，原记录未改动，请刷新重试。";
+    return;
+  }
+  const controller = new AbortController();
+  session.retryController = controller;
+  session.retrySelection = item;
+  const current = () => retryStudentCurrent(session) && session.view === "retry" && session.retryController === controller;
+  const detail = $("practiceRetryDetail");
+  detail.textContent = "正在核验并加载练习…";
+  try {
+    const response = await api(`/api/courses/${session.course}/practice/${item.id}`,
+      {signal: controller.signal, cache: "no-store"});
+    if (!current()) return;
+    const result = await response.json().catch(() => null);
+    if (!current()) return;
+    if (retryDateFor(readPracticeRetryQueue(session), item.id) !== item.due) {
+      renderPracticeRetryQueue(session, "安排已变化，请核对");
+      return;
+    }
+    if (response.status === 404 && result?.detail?.code === "practice_unavailable") {
+      detail.textContent = "练习已不可用（可能已撤回），不展示旧内容。";
+      detail.appendChild(retryButton("移出此安排", "practice-retry-remove-current", () => removePracticeRetryItem(session, item)));
+      return;
+    }
+    if (!response.ok) throw new Error(response.status === 403 || response.status === 404
+      ? "无法访问课程，未核实练习状态" : "暂时无法加载练习");
+    if (!validPracticeItem(result) || result.id !== item.id) throw new Error("练习返回格式异常");
+    detail.replaceChildren();
+    if (item.due > reviewDate()) {
+      const label = document.createElement("p");
+      label.textContent = "安排：" + result.title + " · " + item.due + " 到期，届时可从这里重练。";
+      detail.append(label, retryButton("移出此安排", "practice-retry-remove-current", () => removePracticeRetryItem(session, item)));
+    } else {
+      detail.appendChild(practiceCard(session, result, item));
+    }
+  } catch (error) {
+    if (current()) {
+      detail.textContent = (error.message || "暂时无法加载练习") + "。安排保留，可重试。";
+      detail.appendChild(retryButton("重试加载", "practice-retry-retry", () => readPracticeRetryItem(session, item)));
+    }
+  } finally {
+    if (current()) session.retryController = null;
+  }
+}
+
 function closePractices() {
   if (!practiceSession) return;
   practiceSession.controller?.abort();
+  clearPracticeRetryDetail(practiceSession);
   practiceSession = null;
   if ($("practicesDialog").open) $("practicesDialog").close();
+  $("practiceRetryToolbar").classList.add("hidden");
+  $("practiceRetryPanel").classList.add("hidden");
+  $("practiceRetryList").replaceChildren();
+  $("practiceRetryStatus").textContent = "";
+  $("practiceRetrySummary").textContent = "";
+  $("practicePublishedPanel").classList.remove("hidden");
   $("practicesCourse").textContent = "";
   $("practicesList").replaceChildren();
   $("practicesStatus").textContent = "";
@@ -1352,7 +1542,7 @@ function closePractices() {
 function openPractices() {
   if (!canReadPractices()) return;
   closePractices();
-  const session = {token: state.token, account: String(state.user.id), course: state.currentCourseId, controller: null, next: null, count: 0, draft: null};
+  const session = {token: state.token, account: String(state.user.id), course: state.currentCourseId, controller: null, retryController: null, retrySelection: null, view: "all", next: null, count: 0, draft: null};
   practiceSession = session;
   if (canPreviewRetrieval()) {
     const key = practiceScopeKey(session);
@@ -1363,6 +1553,7 @@ function openPractices() {
   $("confirmPractice").checked = false;
   $("practicesDialog").showModal();
   renderPracticeComposer(session);
+  syncPracticeRetrySummary(session);
   if (session.draft?.attempted) $("practiceActionStatus").textContent = "上次发布结果未确认，请用同一预览重试或刷新核实列表。";
   return loadPractices(session);
 }
@@ -1507,7 +1698,8 @@ function validPracticeItem(item) {
     typeof item.title === "string" && typeof item.question === "string" &&
     typeof item.reference_answer === "string" && item.withdrawn_at === null;
 }
-function practiceCard(session, practice) {
+function practiceCard(session, practice, retryItem = null) {
+  const cardCurrent = () => practiceCurrent(session) && (retryItem ? session.view === "retry" && session.retrySelection === retryItem : session.view === "all");
   const card = document.createElement("article");
   card.className = "practice-entry correction-entry";
   const title = document.createElement("h3");
@@ -1527,13 +1719,14 @@ function practiceCard(session, practice) {
   reveal.setAttribute("aria-expanded", "false");
   let revealed = false;
   reveal.addEventListener("click", () => {
-    if (!practiceCurrent(session)) return;
+    if (!cardCurrent()) return;
     revealed = !revealed;
     answer.classList.toggle("hidden", !revealed);
     answer.textContent = revealed ? "教师参考答案：" + practice.reference_answer : "";
     reveal.textContent = revealed ? "隐藏教师参考答案" : "查看教师参考答案";
     reveal.setAttribute("aria-expanded", String(revealed));
     syncProgress();
+    syncRetry();
   });
   card.append(reveal, answer);
   // Only the student's browser stores the voluntary self-check. No write API.
@@ -1551,7 +1744,7 @@ function practiceCard(session, practice) {
     return value === "1";
   };
   function syncProgress(notice = "") {
-    if (!student || !practiceCurrent(session)) return;
+    if (!student || !cardCurrent()) return;
     try { completed = readProgress(); readable = true; }
     catch { readable = false; }
     progress.textContent = readable
@@ -1560,9 +1753,46 @@ function practiceCard(session, practice) {
     complete.textContent = completed ? "撤销完成" : "标记已自评完成";
     complete.disabled = !readable || (!completed && !revealed);
   }
+  const retryStatus = document.createElement("p");
+  retryStatus.className = "review-local-note practice-retry-card-status";
+  retryStatus.setAttribute("role", "status");
+  const schedule = retryButton("明天再练", "practice-retry-schedule-btn", () => {
+    if (!cardCurrent() || state.user.role !== "STUDENT" || !revealed || !retryReadable) return;
+    const tomorrow = reviewDate(1);
+    try {
+      const warning = changePracticeRetry(session, practice.id, scheduledDate, tomorrow);
+      if (warning) {
+        syncRetry(warning);
+        return;
+      }
+      if (retryItem) renderPracticeRetryQueue(session, "已安排 " + tomorrow + " 再练");
+      else {
+        syncRetry("已安排明天再练");
+        syncPracticeRetrySummary(session);
+      }
+    } catch { syncRetry("无法保存，原安排保留，请重试"); }
+  });
+  let scheduledDate = null, retryReadable = false;
+  function syncRetry(notice = "") {
+    if (!student || !cardCurrent()) return;
+    try {
+      scheduledDate = retryDateFor(readPracticeRetryQueue(session), practice.id);
+      if (retryItem && scheduledDate !== retryItem.due) {
+        retryReadable = false;
+        retryStatus.textContent = "该安排已变化，请刷新待重练后重新打开。";
+        schedule.disabled = true;
+        return;
+      }
+      retryReadable = true;
+    } catch { retryReadable = false; }
+    retryStatus.textContent = retryReadable
+      ? (scheduledDate ? "下次重练：" + scheduledDate : "尚未安排重练") + (notice ? "。" + notice : "")
+      : "无法读取待重练，原安排未改动，请刷新重试。";
+    schedule.disabled = !retryReadable || !revealed || scheduledDate === reviewDate(1);
+  }
   if (student) {
     complete.addEventListener("click", () => {
-      if (!practiceCurrent(session) || state.user.role !== "STUDENT" || !readable || (!completed && !revealed)) return;
+      if (!cardCurrent() || state.user.role !== "STUDENT" || !readable || (!completed && !revealed)) return;
       const old = completed;
       try {
         if (readProgress() !== old) {
@@ -1579,6 +1809,9 @@ function practiceCard(session, practice) {
     });
     card.append(progress, complete);
     syncProgress();
+    card.append(retryStatus, schedule);
+    if (retryItem) card.appendChild(retryButton("移出待重练", "practice-retry-remove-current", () => removePracticeRetryItem(session, retryItem)));
+    syncRetry();
   }
   if (canPreviewRetrieval()) {
     const button = document.createElement("button");
@@ -1590,9 +1823,11 @@ function practiceCard(session, practice) {
   return card;
 }
 async function loadPractices(session, more = false) {
-  if (!practiceCurrent(session) || session.controller || (more && !session.next)) return;
+  if (!practiceCurrent(session) || session.view !== "all" || session.controller || (more && !session.next)) return;
   const controller = new AbortController();
   session.controller = controller;
+  const current = () => practiceCurrent(session) && session.view === "all" && session.controller === controller;
+  syncPracticeRetrySummary(session);
   const cursor = more ? session.next : null;
   if (!more) {
     session.next = null; session.count = 0;
@@ -1603,7 +1838,7 @@ async function loadPractices(session, more = false) {
   try {
     const response = await api(`/api/courses/${session.course}/practice${cursor ? "?before_id=" + encodeURIComponent(cursor) : ""}`,
       {signal: controller.signal, cache: "no-store"});
-    if (!practiceCurrent(session)) return;
+    if (!current()) return;
     if (!response.ok) {
       if (response.status === 403 || response.status === 404) {
         session.next = null; session.count = 0;
@@ -1612,7 +1847,7 @@ async function loadPractices(session, more = false) {
       throw await responseError(response, "练习加载失败");
     }
     const page = await response.json();
-    if (!practiceCurrent(session)) return;
+    if (!current()) return;
     if (!Array.isArray(page.items) || !page.items.every(validPracticeItem) ||
         !(page.next_before_id === null || typeof page.next_before_id === "string")) {
       throw new Error("练习列表格式异常");
@@ -1624,10 +1859,10 @@ async function loadPractices(session, more = false) {
       ? `已加载 ${session.count} 条练习。` + (session.next ? "可继续查看更多。" : "已到末尾。")
       : "本课程暂无已发布练习。";
   } catch (error) {
-    if (practiceCurrent(session)) $("practicesStatus").textContent = error.message +
+    if (current()) $("practicesStatus").textContent = error.message +
       (more && session.next ? "。保留已有结果，可重试查看更多。" : "。请刷新列表重试。");
   } finally {
-    if (practiceCurrent(session)) { session.controller = null; syncPracticeControls(); }
+    if (current()) { session.controller = null; syncPracticeControls(); }
   }
 }
 async function withdrawPractice(session, id) {
@@ -3152,6 +3387,11 @@ function bindEvents() {
     if (correctionSession) return loadCorrections(correctionSession, true);
   });
   $("coursePracticeBtn").addEventListener("click", openPractices);
+  $("practiceRetryOpenBtn").addEventListener("click", openPracticeRetryQueue);
+  $("practiceRetryBackBtn").addEventListener("click", backToPublishedPractices);
+  $("practiceRetryRefreshBtn").addEventListener("click", () => {
+    if (practiceSession) renderPracticeRetryQueue(practiceSession);
+  });
   $("closePracticesBtn").addEventListener("click", closePractices);
   $("practicesDialog").addEventListener("close", () => {
     if (!$("practicesDialog").open) closePractices();

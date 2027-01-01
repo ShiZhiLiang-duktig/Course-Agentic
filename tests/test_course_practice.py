@@ -198,3 +198,35 @@ class CoursePracticeTest(unittest.TestCase):
         self.assertEqual(sorted(r.json()["created"] for r in results),[False,True])
         self.assertEqual(results[0].json()["practice"],results[1].json()["practice"])
         self.assertEqual(len(self.list().json()["items"]),1)
+
+    def test_single_practice_read_is_independent_of_page_and_currently_authorized(self):
+        stamp=datetime(2026,12,31,3)
+        with Session(self.engine) as db:
+            for i in range(22):
+                db.add(CoursePractice(id=f"00000000-0000-0000-0000-{i:012d}",course_id=11,
+                    publisher_id=1,title=f"item {i}",question="query",reference_answer="text",published_at=stamp))
+            db.commit()
+        identifier="00000000-0000-0000-0000-000000000000"
+        url=f"/api/courses/11/practice/{identifier}"
+        self.assertNotIn(identifier, [item["id"] for item in self.list().json()["items"]])
+        result=self.request("GET",url,2)
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.headers["Cache-Control"],"no-store")
+        self.assertEqual(result.json()["title"],"item 0")
+        self.assertEqual(self.request("GET",url,7).json(),result.json())
+        self.assertEqual(self.request("GET",url,3).status_code,403)
+        self.assertEqual(self.client.get(url).status_code,401)
+        self.assertEqual(self.request("GET","/api/courses/11/practice/wrong",2).status_code,422)
+        self.assertEqual(self.request("GET","/api/courses/999/practice/"+identifier,2).status_code,404)
+        foreign=self.request("GET",f"/api/courses/12/practice/{identifier}",6)
+        unknown=self.request("GET",f"/api/courses/11/practice/{uuid4()}",2)
+        self.withdraw(identifier)
+        withdrawn=self.request("GET",url,2)
+        for response in (foreign,unknown,withdrawn):
+            self.assertEqual(response.status_code,404)
+            self.assertEqual(response.headers["Cache-Control"],"no-store")
+            self.assertEqual(response.json(),{"detail":{"code":"practice_unavailable"}})
+        with Session(self.engine) as db:
+            db.query(CourseMember).filter_by(course_id=11,user_id=2).delete()
+            db.commit()
+        self.assertEqual(self.request("GET",url,2).status_code,403)

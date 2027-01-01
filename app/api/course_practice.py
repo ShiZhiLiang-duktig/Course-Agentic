@@ -43,6 +43,27 @@ def list_course_practice(
     }
 
 
+@router.get("/{practice_id}", response_model=PracticeOut)
+def read_course_practice(
+    course_id: int, practice_id: UUID, response: Response,
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    ensure_course_access(db, user, course_id)
+    response.headers["Cache-Control"] = "no-store"
+    practice = db.query(CoursePractice).filter(
+        CoursePractice.course_id == course_id,
+        CoursePractice.id == str(practice_id),
+        CoursePractice.withdrawn_at.is_(None),
+    ).first()
+    if practice is None:
+        # Foreign, unknown and withdrawn IDs are indistinguishable to course members.
+        raise HTTPException(
+            status_code=404, detail={"code": "practice_unavailable"},
+            headers={"Cache-Control": "no-store"},
+        )
+    return practice
+
+
 @router.post("", response_model=PracticePublishOut)
 def publish_course_practice(
     course_id: int, body: PracticePublishIn, response: Response,

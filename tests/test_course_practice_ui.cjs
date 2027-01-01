@@ -91,7 +91,7 @@ test("student paginated read, failure retains prior page, access denial clears d
   await f.run("openPractices()");
   assert.equal(f.run("practiceSession.draft"),null);
   assert.match(f.$("practicesList").textContent,/<b>课件练习<\/b>/);
-  assert.equal(f.$("practicesList").children[0].children.length,7);
+  assert.equal(f.$("practicesList").children[0].children.length,9);
   assert.doesNotMatch(f.$("practicesList").textContent,/第一行/);
   await f.run("loadPractices(practiceSession,true)");
   assert.match(f.$("practicesStatus").textContent,/保留已有结果/);
@@ -211,4 +211,156 @@ test("demo and unsafe numeric account identities cannot open practices",async()=
   assert.equal(f.run("practiceSession"),null);
   f.run('state.user={id:9007199254740992,role:"STUDENT"};'); await f.run("openPractices()");
   assert.equal(f.run("practiceSession"),null);
+});
+
+const retryKey="yzh_practice_retry_v1:2:11";
+function student(f) { f.run('state.user={id:2,role:"STUDENT"};state.token="student";'); }
+function frozenDay(f, day) {
+  // Freeze at local 23:55, not UTC midnight; same local dates in any test TZ.
+  f.run(`OriginalDate = globalThis.RealDate || Date; globalThis.RealDate=OriginalDate;
+     globalThis.Date=class extends OriginalDate {constructor(...args){super(...(args.length?args:[2026,11,${day},23,55]));}};`);
+}
+test("revealing enables next local day, no duplicates or text copies, completion independent and quota retries", async()=>{
+  const f=fixture(async(url,opts)=>{
+    assert.notEqual(opts.method,"POST");
+    return Response.json({items:[first],next_before_id:null});
+  });
+  student(f); frozenDay(f,31); await f.run("openPractices()");
+  const card=f.$("practicesList").children[0];
+  const [reveal,answer,progress,complete,retryStatus,schedule]=card.children.slice(3);
+  assert.equal(schedule.disabled,true);
+  schedule.events.click(); assert.equal(f.storage.size,0);
+  reveal.events.click();
+  assert.equal(schedule.disabled,false);
+  f.failStore(true); schedule.events.click();
+  assert.match(retryStatus.textContent,/无法保存/); assert.equal(f.storage.size,0);
+  f.failStore(false); schedule.events.click(); schedule.events.click();
+  assert.deepEqual(JSON.parse(f.storage.get(retryKey)),[{id:first.id,due:"2027-01-01"}]);
+  assert.equal(schedule.disabled,true);
+  assert.match(f.$("practiceRetryOpenBtn").textContent,/到期 0/);
+  complete.events.click();
+  assert.equal(f.storage.get("yzh_practice_done_v1:2:11:"+first.id),"1");
+  assert.deepEqual(JSON.parse(f.storage.get(retryKey)),[{id:first.id,due:"2027-01-01"}]);
+  assert.match(progress.textContent,/已自评完成/);
+  f.run("openPracticeRetryQueue()");
+  assert.match(f.$("practiceRetryStatus").textContent,/今日暂无到期/);
+  assert.equal(f.$("practicesList").children.length,0);
+  assert.equal(f.$("practiceRetryList").children[0].children[1].textContent,"查看安排");
+  f.run("closePractices()");
+});
+test("due older-than-page item fetched by current ID, hidden answer, failed or denied read differs from withdrawn",async()=>{
+  let mode="success", reads=0;
+  const f=fixture(async(url,opts)=>{
+    assert.notEqual(opts.method,"POST");
+    if(url.endsWith("/practice"))return Response.json({items:[],next_before_id:null});
+    assert.equal(url,"/api/courses/11/practice/"+first.id); assert.equal(opts.cache,"no-store"); reads++;
+    if(mode==="success")return Response.json(first);
+    if(mode==="withdrawn")return Response.json({detail:{code:"practice_unavailable"}},{status:404});
+    if(mode==="wrong-id")return Response.json({...first,id:"33333333-3333-4333-8333-333333333333"});
+    if(mode==="denied")return Response.json({}, {status:403});
+    return Response.json({}, {status:503});
+  });
+  student(f); frozenDay(f,31);
+  f.storage.set(retryKey,JSON.stringify([{id:first.id,due:"2026-12-31"}]));
+  await f.run("openPractices()"); f.run("openPracticeRetryQueue()");
+  assert.match(f.$("practiceRetryStatus").textContent,/到期 1/);
+  const read=()=>f.$("practiceRetryList").children[0].children[1].events.click();
+  const detail=f.$("practiceRetryDetail");
+  await read();
+  assert.match(detail.textContent,/如何计算/); assert.doesNotMatch(detail.textContent,/第一行/);
+  detail.children[0].children[3].events.click();
+  assert.match(detail.textContent,/第一行/);
+  mode="fail"; await read();
+  assert.doesNotMatch(detail.textContent,/如何计算|第一行/); assert.match(detail.textContent,/安排保留/);
+  mode="denied"; await detail.children[0].events.click();
+  assert.match(detail.textContent,/无法访问课程.*安排保留/);
+  mode="wrong-id"; await detail.children[0].events.click(); assert.match(detail.textContent,/格式异常/);
+  mode="success"; await detail.children[0].events.click();
+  assert.match(detail.textContent,/如何计算/); assert.doesNotMatch(detail.textContent,/第一行/);
+  mode="withdrawn"; await read();
+  assert.match(detail.textContent,/不可用/); assert.doesNotMatch(detail.textContent,/如何计算|第一行/);
+  f.failStore(true); detail.children[0].events.click();
+  assert.match(f.$("practiceRetryStatus").textContent,/原安排保留/);
+  assert.equal(JSON.parse(f.storage.get(retryKey)).length,1);
+  f.failStore(false); detail.children[0].events.click();
+  assert.equal(JSON.parse(f.storage.get(retryKey)).length,0);
+  assert.match(f.$("practiceRetryStatus").textContent,/暂无待重练/);
+  assert.equal(reads,6);
+});
+test("requeue tomorrow after fresh reveal, stale read fenced by close/account switch, corrupt records preserved",async()=>{
+  let pendingResolve,hold=false;
+  const f=fixture(async(url)=>{
+    if(url.endsWith("/practice"))return Response.json({items:[],next_before_id:null});
+    if(hold)return new Promise(resolve=>pendingResolve=resolve);
+    return Response.json(first);
+  });
+  student(f); frozenDay(f,31);
+  f.storage.set(retryKey,JSON.stringify([{id:first.id,due:"2026-12-31"}]));
+  await f.run("openPractices()"); f.run("openPracticeRetryQueue()");
+  await f.$("practiceRetryList").children[0].children[1].events.click();
+  const card=f.$("practiceRetryDetail").children[0];
+  card.children[3].events.click(); card.children[8].events.click();
+  assert.equal(JSON.parse(f.storage.get(retryKey))[0].due,"2027-01-01");
+  assert.match(f.$("practiceRetryStatus").textContent,/已安排 2027-01-01/);
+  assert.equal(f.$("practiceRetryDetail").textContent,"");
+  hold=true;
+  const pending=f.$("practiceRetryList").children[0].children[1].events.click();
+  f.run('closePractices();state.user={id:6,role:"STUDENT"};state.token="other";state.currentCourseId=12;');
+  await f.run("openPractices()"); f.run("openPracticeRetryQueue()");
+  pendingResolve(Response.json(first)); await pending;
+  assert.equal(f.$("practiceRetryDetail").textContent,""); assert.match(f.$("practiceRetryStatus").textContent,/暂无待重练/);
+  f.run('closePractices();state.user={id:2,role:"STUDENT"};state.token="student";state.currentCourseId=11;');
+  f.storage.set(retryKey,'[{"id":"bad","due":"2026-02-31"}]');
+  await f.run("openPractices()"); f.run("openPracticeRetryQueue()");
+  assert.match(f.$("practiceRetryStatus").textContent,/原记录未改动/);
+  assert.equal(f.storage.get(retryKey),'[{"id":"bad","due":"2026-02-31"}]');
+});
+
+test("queue cap, stale date and invalid calendar dates cannot overwrite current saved plan", async()=>{
+  const f=fixture(async(url)=>Response.json(url.endsWith("/practice")?{items:[first],next_before_id:null}:first));
+  student(f); frozenDay(f,31);
+  const full=Array.from({length:60},(_,i)=>({id:`00000000-0000-4000-8000-${String(i).padStart(12,"0")}`,due:"2027-01-01"}));
+  f.storage.set(retryKey,JSON.stringify(full)); await f.run("openPractices()");
+  const card=f.$("practicesList").children[0];
+  card.children[3].events.click(); card.children[8].events.click();
+  assert.match(card.children[7].textContent,/60 项/);
+  assert.deepEqual(JSON.parse(f.storage.get(retryKey)),full);
+  // Change from another tab; the stale card action must not overwrite the new record.
+  f.storage.set(retryKey,JSON.stringify([{id:first.id,due:"2026-12-31"}]));
+  card.children[8].events.click();
+  assert.match(card.children[7].textContent,/另一页面已修改/);
+  assert.equal(JSON.parse(f.storage.get(retryKey))[0].due,"2026-12-31");
+  f.run("openPracticeRetryQueue()");
+  await f.$("practiceRetryList").children[0].children[1].events.click();
+  const retryCard=f.$("practiceRetryDetail").children[0];
+  f.storage.set(retryKey,JSON.stringify([{id:first.id,due:"2027-01-02"}]));
+  retryCard.children[3].events.click(); retryCard.children[8].events.click();
+  assert.match(retryCard.children[7].textContent,/安排已变化/);
+  assert.equal(JSON.parse(f.storage.get(retryKey))[0].due,"2027-01-02");
+  f.storage.set(retryKey,JSON.stringify([{id:first.id,due:"2027-02-29"}]));
+  f.run("renderPracticeRetryQueue(practiceSession)");
+  assert.match(f.$("practiceRetryStatus").textContent,/无法读取/);
+  assert.equal(JSON.parse(f.storage.get(retryKey))[0].due,"2027-02-29");
+});
+
+test("future arrangement can be checked or removed without attempting; late list cannot enter queue", async()=>{
+  let finishList;
+  const f=fixture(async(url)=>{
+    if(url.endsWith("/practice"))return new Promise(resolve=>finishList=resolve);
+    return Response.json(first);
+  });
+  student(f); frozenDay(f,31);
+  f.storage.set(retryKey,JSON.stringify([{id:first.id,due:"2027-01-01"}]));
+  const pending=f.run("openPractices()");
+  f.run("openPracticeRetryQueue()");
+  finishList(Response.json({items:[first],next_before_id:null})); await pending;
+  assert.equal(f.$("practicesList").textContent,"");
+  assert.match(f.$("practiceRetryStatus").textContent,/今日暂无到期/);
+  const row=f.$("practiceRetryList").children[0];
+  await row.children[1].events.click();
+  assert.match(f.$("practiceRetryDetail").textContent,/课件练习/);
+  assert.doesNotMatch(f.$("practiceRetryDetail").textContent,/如何计算|第一行/);
+  row.children[2].events.click();
+  assert.equal(f.$("practiceRetryDetail").textContent,"");
+  assert.equal(JSON.parse(f.storage.get(retryKey)).length,0);
 });
