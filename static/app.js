@@ -191,6 +191,7 @@ function logout(showMessage = true) {
   $("issueQueueBtn").classList.add("hidden");
   $("courseCorrectionsBtn").classList.add("hidden");
   $("coursePracticeBtn").classList.add("hidden");
+  closeIndexedPage();
   resetRetrievalPreview();
   $("retrievalPreview").classList.add("hidden");
   closeReviewNotebook();
@@ -327,6 +328,7 @@ async function selectCourse(courseId, closeSidebar = true) {
   closeIssueQueue();
   closeCorrections();
   closePractices();
+  closeIndexedPage();
   resetRetrievalPreview();
   closeReviewNotebook();
   closeQaHistory();
@@ -527,6 +529,10 @@ function renderDocuments() {
           </button>
         </div>`
       : "";
+    const inspect = doc.status === "SUCCESS" && canPreviewRetrieval() && safeIndexedPageId(doc.id) &&
+      safeIndexedPageId(state.currentCourseId) && ["pdf", "md"].includes(doc.file_type)
+      ? `<button class="secondary-button document-retry" type="button" data-doc-action="inspect"
+           ${submitting ? "disabled" : ""}>索引原页查阅</button>` : "";
     const retry = failed && canPreviewRetrieval()
       ? `<button class="secondary-button document-retry" type="button" data-doc-action="reindex"
           ${submitting ? "disabled" : ""}>${submitting ? "正在提交…" : "重新索引"}</button>`
@@ -544,6 +550,7 @@ function renderDocuments() {
         ${failed ? `<span class="document-failure">${failureReason}</span>` : ""}
         ${coverage ? `<span class="document-coverage">${escapeHtml(coverage)}</span>` : ""}
         ${retry}
+        ${inspect}
       </div>
       <div class="document-side">
         <span class="status-badge ${status.className}">${escapeHtml(status.label)}</span>
@@ -552,6 +559,8 @@ function renderDocuments() {
     `;
     list.appendChild(item);
   });
+  if (indexedPageSession && (!canPreviewRetrieval() ||
+      !documents.some(doc => String(doc.id) === indexedPageSession.id && doc.status === "SUCCESS"))) closeIndexedPage();
   refreshIcons();
 }
 
@@ -584,11 +593,13 @@ function updateIndexStatus(documents) {
 /** 对资料面板中的文档执行重新索引或删除。 */
 async function changeDocument(documentId, action) {
   if (!canPreviewRetrieval()) return;
+  if (action === "inspect") { openIndexedPage(documentId); return; }
   if (action === "delete") {
     const confirmed = window.confirm("确定删除这份资料及其索引吗？此操作无法撤销。");
     if (!confirmed) return;
   }
 
+  if (indexedPageSession?.id === String(documentId)) closeIndexedPage();
   const reindexing = action === "reindex";
   const courseId = state.currentCourseId;
   const key = String(documentId);
@@ -1888,6 +1899,114 @@ async function withdrawPractice(session, id) {
     if (practiceCurrent(session)) { session.controller = null; syncPracticeControls(); }
   }
   if (withdrawn && practiceCurrent(session)) await loadPractices(session);
+}
+
+// A page lookup is a transient, scope-bound view of the current index.
+let indexedPageSession = null;
+// Existing document/course APIs use JSON numbers; never request a rounded bigint.
+function safeIndexedPageId(id) {
+  return Number.isSafeInteger(id) && id > 0;
+}
+function closeIndexedPage() {
+  const session = indexedPageSession;
+  indexedPageSession = null;
+  session?.controller?.abort();
+  if (!session) return;
+  $("indexedPageChunks").replaceChildren();
+  $("indexedPageStatus").textContent = "";
+  $("indexedPageDocument").textContent = "";
+  $("indexedPageDialog").close();
+}
+
+function indexedPageCurrent(session) {
+  return indexedPageSession === session && state.token === session.token &&
+    state.currentCourseId === session.course && canPreviewRetrieval() &&
+    $("indexedPageDialog").open;
+}
+
+function openIndexedPage(documentId) {
+  if (!canPreviewRetrieval() || !safeIndexedPageId(state.currentCourseId)) return;
+  const doc = state.documents.find(item => String(item.id) === String(documentId));
+  if (!doc || !safeIndexedPageId(doc.id) || doc.status !== "SUCCESS" || !["pdf", "md"].includes(doc.file_type) ||
+      state.documentReindexing.has(String(doc.id))) return;
+  closeIndexedPage();
+  const coverage = doc.file_type === "pdf" ? readPdfCoverage(doc.pdf_coverage) : null;
+  const total = doc.file_type === "md" ? 1 : coverage?.total ?? null;
+  indexedPageSession = {token: state.token, course: state.currentCourseId, id: String(doc.id), controller: null, total};
+  $("indexedPageDocument").textContent = doc.filename;
+  const input = $("indexedPageNumber");
+  input.value = "1";
+  input.max = String(Math.min(total ?? 1000000, 1000000));
+  input.readOnly = doc.file_type === "md";
+  $("indexedPageStatus").textContent = doc.file_type === "md" ? "Markdown 按第 1 页查阅。" :
+    total ? `原始 PDF 共 ${total} 页，可按原页码查阅。` : "旧索引未记录 PDF 总页数，可输入原页码尝试查阅。";
+  $("indexedPageChunks").replaceChildren();
+  $("indexedPageSubmit").disabled = false;
+  $("indexedPageDialog").showModal();
+}
+
+async function runIndexedPage(event) {
+  event?.preventDefault();
+  const session = indexedPageSession;
+  if (!session || !indexedPageCurrent(session) || session.controller) return;
+  const raw = $("indexedPageNumber").value;
+  const page = Number(raw);
+  $("indexedPageChunks").replaceChildren();
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(page) || page < 1 ||
+      page > Math.min(session.total ?? 1000000, 1000000)) {
+    $("indexedPageStatus").textContent = "请输入资料范围内的正整数原页码（最多 1000000）。";
+    return;
+  }
+  const controller = new AbortController();
+  session.controller = controller;
+  $("indexedPageSubmit").disabled = true;
+  $("indexedPageStatus").textContent = "正在读取索引片段…";
+  try {
+    const response = await api(`/api/courses/${session.course}/documents/${session.id}/indexed-page?page=${page}`,
+      {cache: "no-store", signal: controller.signal});
+    if (!response.ok) throw await responseError(response, "查阅失败");
+    const result = await response.json();
+    if (!indexedPageCurrent(session) || session.controller !== controller) return;
+    if (String(result.document_id) !== session.id || result.page !== page ||
+        !["unknown", "markdown", "recorded_indexed", "recorded_skipped"].includes(result.coverage) ||
+        !Array.isArray(result.chunks) || result.chunks.length > 20 || typeof result.limited !== "boolean" ||
+        !result.chunks.every((c, i) => Number.isSafeInteger(c.chunk_index) && c.chunk_index >= 0 &&
+          (!i || c.chunk_index > result.chunks[i-1].chunk_index) && typeof c.text === "string" &&
+          typeof c.truncated === "boolean" && Array.from(c.text).length <= 1200)) throw new Error("查阅结果异常");
+    const hints = {unknown: "PDF 原页覆盖未知。", markdown: "Markdown 统一为第 1 页。",
+      recorded_indexed: "覆盖记录标记该页已索引。", recorded_skipped: "覆盖记录标记该页未索引。"};
+    $("indexedPageStatus").textContent = `第 ${page} 页：${hints[result.coverage]}` +
+      (result.chunks.length ? `本次读取 ${result.chunks.length} 个索引片段。` : "当前索引未返回片段，不代表原件没有文字。") +
+      (result.limited ? "片段超过展示上限，只展示本次取回的部分片段。" : "");
+    for (const chunk of result.chunks) {
+      const row = document.createElement("li");
+      const title = document.createElement("strong");
+      title.textContent = `片段 #${chunk.chunk_index + 1}${chunk.truncated ? "（文本截断）" : ""}`;
+      const excerpt = document.createElement("p");
+      excerpt.textContent = chunk.text;
+      row.appendChild(title);
+      row.appendChild(excerpt);
+      $("indexedPageChunks").appendChild(row);
+    }
+  } catch (error) {
+    if (indexedPageCurrent(session) && session.controller === controller)
+      $("indexedPageStatus").textContent = error.message + "，可重新查阅或刷新资料状态。";
+  } finally {
+    if (indexedPageCurrent(session) && session.controller === controller) {
+      session.controller = null;
+      $("indexedPageSubmit").disabled = false;
+    }
+  }
+}
+
+function indexedPageInputChanged() {
+  const session = indexedPageSession;
+  if (!session) return;
+  session.controller?.abort();
+  session.controller = null;
+  $("indexedPageChunks").replaceChildren();
+  $("indexedPageSubmit").disabled = false;
+  $("indexedPageStatus").textContent = "页码已更改，请查阅当前页。";
 }
 
 function resetRetrievalPreview() {
@@ -3460,6 +3579,12 @@ function bindEvents() {
   $("uploadBtn").addEventListener("click", uploadDocument);
   $("pdfPreviewBtn").addEventListener("click", checkSelectedPdf);
   $("retrievalForm").addEventListener("submit", runRetrievalPreview);
+  $("indexedPageForm").addEventListener("submit", runIndexedPage);
+  $("indexedPageNumber").addEventListener("input", indexedPageInputChanged);
+  $("closeIndexedPage").addEventListener("click", closeIndexedPage);
+  $("indexedPageDialog").addEventListener("close", () => {
+    if (!$("indexedPageDialog").open) closeIndexedPage();
+  });
   $("refreshDocs").addEventListener("click", loadDocuments);
   $("documentView").addEventListener("change", (event) => setDocumentView(event.target.value));
 

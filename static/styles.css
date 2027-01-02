@@ -2289,3 +2289,9 @@ svg {
 #practicePreviewQuestion, #practicePreviewAnswer { white-space: pre-wrap; overflow-wrap: anywhere; }
 .practice-reference { border-left: 3px solid var(--line); padding-left: 10px; }
 .practice-entry button { margin: 4px 8px 4px 0; max-width: 100%; }
+
+/* A diagnostic page projection may contain arbitrary literal source text. */
+#indexedPageDocument { overflow-wrap: anywhere; }
+.indexed-page-chunks { padding-left: 1.5rem; margin: 8px 0; }
+.indexed-page-chunks li { min-width: 0; margin: 8px 0; overflow-wrap: anywhere; }
+.indexed-page-chunks p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }

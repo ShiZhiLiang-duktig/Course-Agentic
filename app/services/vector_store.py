@@ -107,6 +107,36 @@ def query(course_id: int, query_embedding: list[float], top_k: int, *, existing_
     return items
 
 
+def read_indexed_page(course_id: int, document_id: int, page: int) -> dict[str, Any]:
+    """Read at most 20 stored chunks, without query embeddings or collection creation."""
+    collection = get_client().get_collection(name=settings.chroma_collection)
+    result = collection.get(
+        where={"$and": [{"course_id": course_id}, {"document_id": document_id}, {"page": page}]},
+        limit=21, include=["documents", "metadatas"],
+    )
+    ids, texts, metadata = result["ids"], result["documents"], result["metadatas"]
+    if not isinstance(ids, list) or not isinstance(texts, list) or not isinstance(metadata, list):
+        raise ValueError("invalid index projection")
+    if len(ids) != len(texts) or len(ids) != len(metadata) or len(ids) > 21:
+        raise ValueError("invalid index projection size")
+    chunks = []
+    seen = set()
+    for chunk_id, text, meta in zip(ids, texts, metadata):
+        if not isinstance(meta, dict) or not isinstance(text, str) or not text.strip():
+            raise ValueError("invalid index chunk")
+        index = meta.get("chunk_index")
+        if (any(type(meta.get(key)) is not int or meta[key] != value
+                for key, value in (("course_id", course_id), ("document_id", document_id), ("page", page)))
+                or type(index) is not int or index < 0 or index in seen
+                or chunk_id != f"doc_{document_id}_chunk_{index}"):
+            raise ValueError("invalid index chunk identity")
+        seen.add(index)
+        chunks.append({"chunk_index": index, "text": text[:1200], "truncated": len(text) > 1200})
+    chunks.sort(key=lambda chunk: chunk["chunk_index"])
+    return {"chunks": chunks[:20], "limited": len(chunks) > 20}
+
+
+
 def heartbeat() -> bool:
     """检查向量库是否可用，异常时不影响健康检查接口返回。"""
     try:

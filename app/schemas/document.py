@@ -81,3 +81,19 @@ class StudentRosterEntry(BaseModel):
 
 class StudentEnrollmentOut(StudentRosterEntry):
     added: bool
+
+
+class IndexedPageChunkOut(BaseModel):
+    chunk_index: int
+    text: str
+    truncated: bool
+
+
+class IndexedPageOut(BaseModel):
+    document_id: int
+    filename: str
+    page: int
+    total_pages: int | None
+    coverage: str
+    chunks: list[IndexedPageChunkOut]
+    limited: bool

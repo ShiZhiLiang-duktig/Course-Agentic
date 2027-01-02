@@ -500,6 +500,22 @@
     </div>
   </dialog>
 
+  <dialog class="modal review-dialog" id="indexedPageDialog" aria-labelledby="indexedPageTitle">
+    <div class="modal-card">
+      <div class="modal-heading">
+        <div><p class="eyebrow" id="indexedPageDocument"></p><h2 id="indexedPageTitle">索引原页查阅</h2></div>
+        <button class="ghost-button" id="closeIndexedPage" type="button">关闭</button>
+      </div>
+      <p class="review-local-note">只读取所选资料的当前索引片段，不调用模型、生成答案、保存问答或改动索引。结果不是原 PDF 全文，不能证明原件内容完整。每次最多显示 20 个片段，每个最多 1200 字符，按片段序号排列；重新查阅获取最新快照。</p>
+      <form class="issue-form" id="indexedPageForm">
+        <label>原页码 <input id="indexedPageNumber" type="number" min="1" max="1000000" step="1" required /></label>
+        <button class="secondary-button" id="indexedPageSubmit" type="submit">查阅索引页</button>
+      </form>
+      <p class="review-local-note" id="indexedPageStatus" role="status"></p>
+      <ol class="indexed-page-chunks" id="indexedPageChunks" aria-label="原页索引片段"></ol>
+    </div>
+  </dialog>
+
   <dialog class="modal review-dialog" id="correctionsDialog" aria-labelledby="correctionsTitle">
     <div class="modal-card">
       <div class="modal-heading">

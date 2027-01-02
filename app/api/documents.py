@@ -7,14 +7,14 @@ import asyncio
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user, require_teacher
 from app.core.config import settings
 from app.db.models import Course, Document, User
 from app.db.session import get_db
-from app.schemas.document import DocumentOut, PdfPreviewOut, RetrievalPreviewIn, RetrievalPreviewOut
+from app.schemas.document import DocumentOut, PdfPreviewOut, RetrievalPreviewIn, RetrievalPreviewOut, IndexedPageOut
 from app.services import cache_service, mq_service, vector_store
 from app.services.embedding_service import embedding_service
 from app.services.ingest_service import PdfPreviewLimit, preview_pdf
@@ -116,6 +116,77 @@ async def preview_retrieval(
             return {"hits": hits, "has_indexed_documents": True, **expected}
         except Exception as exc:
             raise HTTPException(status_code=503, detail="试查服务暂不可用，请稍后重试") from exc
+
+
+@router.get("/courses/{course_id}/documents/{document_id}/indexed-page", response_model=IndexedPageOut)
+def inspect_indexed_page(
+    course_id: int,
+    document_id: int,
+    response: Response,
+    page: int = Query(ge=1, le=1000000),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_teacher),
+) -> dict:
+    """Owner/admin reads one original page of the current derived index, not the source PDF."""
+    response.headers["Cache-Control"] = "no-store"
+    headers = {"Cache-Control": "no-store"}
+
+    def current_document():
+        try:
+            require_course_owner(db, user, course_id)
+        except HTTPException as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail, headers=headers) from exc
+        doc = db.get(Document, document_id)
+        if doc is None or doc.course_id != course_id:
+            raise HTTPException(status_code=404, detail="资料不存在", headers=headers)
+        if doc.status != "SUCCESS" or doc.file_type not in ("pdf", "md"):
+            raise HTTPException(status_code=409, detail="资料尚不可查阅，请刷新资料状态", headers=headers)
+        return doc
+
+    doc = current_document()
+    filename = doc.filename
+    version = (doc.updated_at, doc.chunk_count, doc.md5, doc.file_type, filename)
+    coverage = "unknown"
+    total = None
+    if doc.file_type == "md":
+        coverage, total = "markdown", 1
+    elif doc.pdf_coverage is not None:
+        record = doc.pdf_coverage
+        # An older or corrupt coverage record is unknown, not evidence of indexed pages.
+        n, indexed, ranges = record.total_pages, record.indexed_pages, record.skipped_ranges
+        valid = type(n) is int and type(indexed) is int and 1 <= indexed <= n and isinstance(ranges, list)
+        previous, missing, skipped = 0, 0, False
+        if valid:
+            for interval in ranges:
+                if (not isinstance(interval, (tuple, list)) or len(interval) != 2 or
+                        any(type(value) is not int for value in interval) or
+                        not previous < interval[0] <= interval[1] <= n):
+                    valid = False
+                    break
+                start, end = interval
+                missing += end - start + 1
+                previous = end
+                skipped = skipped or start <= page <= end
+        if valid and missing == n - indexed:
+            total = n
+            coverage = "recorded_skipped" if skipped else "recorded_indexed"
+    if total is not None and page > total:
+        raise HTTPException(status_code=422, detail="页码超出该资料的原始页数范围", headers=headers)
+
+    try:
+        result = vector_store.read_indexed_page(course_id, document_id, page)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="索引查阅暂不可用，请稍后重试", headers=headers) from exc
+
+    # End the read snapshot before looking again: MySQL repeatable-read otherwise
+    # may hide a concurrent deletion or reindex. This does not lock or modify rows.
+    db.rollback()
+    current = current_document()
+    if version != (current.updated_at, current.chunk_count, current.md5, current.file_type, current.filename):
+        raise HTTPException(status_code=409, detail="资料索引已变化，请刷新后重试", headers=headers)
+    return {"document_id": document_id, "filename": filename, "page": page,
+            "total_pages": total, "coverage": coverage, **result}
+
 
 
 @router.post(
